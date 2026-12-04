@@ -36,10 +36,11 @@ function Get-ThemeConfig
     wallpaper = @{
       enabled = $false
       directory = ''
-      pick = 'daily'
       light_wallpaper = ''
       dark_wallpaper = ''
       sync_lock_screen = $false
+      on_light_switch = $false
+      on_dark_switch = $false
     }
     theme_settings = @{
       light_theme_file = 'light.theme'
@@ -1265,6 +1266,25 @@ function Get-NextWallpaperImage
 
   $next = if ($index -ge 0) { ($index + 1) % $pool.Count } else { 0 }
   return $pool[$next].FullName
+}
+
+function Test-WallpaperRotationEnabled
+{
+  # 每侧独立开关：未勾选的一侧沿用当前壁纸，不轮换。
+  param($Config, [Parameter(Mandatory = $true)][ValidateSet('light', 'dark')][string]$Mode)
+
+  $wallpaper = $Config.wallpaper
+  if (-not $wallpaper.enabled)
+  {
+    return $false
+  }
+
+  if ($Mode -eq 'light')
+  {
+    return [bool]$wallpaper.on_light_switch
+  }
+
+  return [bool]$wallpaper.on_dark_switch
 }
 
 function Resolve-WallpaperImage

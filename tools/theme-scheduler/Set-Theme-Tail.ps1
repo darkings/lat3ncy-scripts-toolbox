@@ -27,7 +27,14 @@ Write-ThemeLog ("Tail start: mode={0} plan={1}" -f $Mode, [bool]$PlanOnly)
 $wallpaperImage = $null
 try
 {
-  $wallpaperImage = Resolve-WallpaperImage -Config $config -Mode $Mode
+  if (Test-WallpaperRotationEnabled -Config $config -Mode $Mode)
+  {
+    $wallpaperImage = Resolve-WallpaperImage -Config $config -Mode $Mode
+  }
+  else
+  {
+    Write-ThemeLog ("Tail wallpaper skipped: rotation off for mode={0}" -f $Mode)
+  }
 }
 catch
 {

@@ -45,7 +45,6 @@ enabled = true
 directory = "C:\\Users\\Jie\\Pictures\\Wallpaper"
 
 # 多张候选时，light/dark 和 Raycast 的下一张都按文件名升序取当前壁纸的下一张。
-# pick 已不再参与选图，保留只为兼容旧配置。
 
 # 显式指定单张壁纸（优先级高于 directory；可填绝对路径，或相对 directory 的文件名）
 light_wallpaper = ""
@@ -56,6 +55,13 @@ dark_wallpaper = ""
 # true：每次切换主题后同步锁屏；若启用了上面的壁纸联动，锁屏用同一张新壁纸，否则同步当前桌面壁纸。
 # 走官方 WinRT API（按用户、免管理员），不写 PersonalizationCSP，不会把设置页变成「由组织管理」。
 sync_lock_screen = true
+
+# 切换时是否换一张壁纸（每侧独立，仅在颜色真的切换时才生效）：
+#   两个都关闭：切换深浅色时保留当前壁纸。
+#   只开浅色：只在切到浅色时轮换一张，切深色保持不动。
+#   两个都开：浅色和深色各轮换一张。
+on_light_switch = false
+on_dark_switch = false
 
 # ============================================================
 # 模式 B: 官方 / 自定义 .theme 主题包配置 (当 switch_type = "theme" 时生效)

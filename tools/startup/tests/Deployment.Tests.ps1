@@ -116,6 +116,49 @@ try {
     $failed=$false
     try{Restore-ToolboxRelease $release $target}catch{$failed=$true}
     Assert $failed 'corrupt rollback data is rejected before mutation'
+    # Pruned artifacts leave the target and return on rollback; logs are never pruned.
+    $pruneSource=Join-Path $root 'prune-source';$pruneTarget=Join-Path $root 'prune-target';$pruneRelease=Join-Path $root 'prune-release'
+    [void][IO.Directory]::CreateDirectory((Join-Path $pruneSource 'assets'));[void][IO.Directory]::CreateDirectory((Join-Path $pruneTarget 'assets'))
+    [IO.File]::WriteAllText((Join-Path $pruneSource 'app.dll'),'new')
+    [IO.File]::WriteAllText((Join-Path $pruneSource 'assets\logo.png'),'new-logo')
+    [IO.File]::WriteAllText((Join-Path $pruneTarget 'app.dll'),'old')
+    [IO.File]::WriteAllText((Join-Path $pruneTarget 'assets\logo.png'),'old-logo')
+    [IO.File]::WriteAllText((Join-Path $pruneTarget 'stale.dll'),'stale')
+    [IO.File]::WriteAllText((Join-Path $pruneTarget 'assets\old.png'),'stale-asset')
+    [IO.File]::WriteAllText((Join-Path $pruneTarget 'ImeHudWinUi.log'),'diagnostic')
+    $pruned=@(Get-ToolboxReleaseChanges $pruneSource $pruneTarget -PruneDirectory '.')
+    Assert ($pruned.Count -eq 4) 'stale files join the release as removals'
+    Assert (@($pruned | Where-Object {$_.Relative -eq 'stale.dll' -and $_.Existed -and $_.AfterHash -eq ''}).Count -eq 1) 'stale file is marked for removal'
+    Assert (@(Get-ToolboxReleaseChanges $pruneSource $pruneTarget).Count -eq 2) 'pruning is opt-in'
+    $null=New-ToolboxRelease $pruneSource $pruneTarget $pruneRelease $pruned 'prune-fixture'
+    Install-ToolboxRelease $pruneRelease $pruneTarget
+    Assert (-not(Test-Path (Join-Path $pruneTarget 'stale.dll'))) 'stale file is removed'
+    Assert (-not(Test-Path (Join-Path $pruneTarget 'assets\old.png'))) 'stale asset is removed'
+    Assert ([IO.File]::ReadAllText((Join-Path $pruneTarget 'ImeHudWinUi.log')) -eq 'diagnostic') 'logs survive pruning'
+    Assert (@(Get-ToolboxReleaseChanges $pruneSource $pruneTarget -PruneDirectory '.').Count -eq 0) 'pruned target is idempotent'
+    $null=Assert-ToolboxReleaseInstalled $pruneRelease $pruneTarget
+    $plan=Get-ToolboxReleaseRestorePlan $pruneRelease $pruneTarget
+    Assert (@($plan.Entries | Where-Object {$_.Relative -eq 'stale.dll' -and $_.Action -eq 'restore'}).Count -eq 1) 'removal is restorable'
+    Restore-ToolboxRelease $pruneRelease $pruneTarget
+    Assert ([IO.File]::ReadAllText((Join-Path $pruneTarget 'stale.dll')) -eq 'stale') 'rollback restores a pruned file'
+    Assert ([IO.File]::ReadAllText((Join-Path $pruneTarget 'assets\old.png')) -eq 'stale-asset') 'rollback restores a pruned asset'
+    $null=Assert-ToolboxReleaseInstalled $pruneRelease $pruneTarget -VerifyBackupState
+    # A health failure after a pruned install restores every removed file.
+    $failed=$false
+    try {
+        Invoke-ToolboxReleaseTransaction -ReleaseDirectory $pruneRelease -ExpectedTarget $pruneTarget `
+            -StopRuntime {} -StartRuntime {} -ValidateInstalled {} `
+            -CheckRuntime {if(-not(Test-Path (Join-Path $pruneTarget 'stale.dll'))){throw 'injected prune failure'};return $true}
+    } catch {$failed=$_.Exception.Message -match 'injected prune failure'}
+    Assert $failed 'prune health failure is reported'
+    Assert ([IO.File]::ReadAllText((Join-Path $pruneTarget 'stale.dll')) -eq 'stale') 'automatic rollback restores a pruned file'
+    Assert ([IO.File]::ReadAllText((Join-Path $pruneTarget 'app.dll')) -eq 'old') 'automatic rollback restores prior bytes'
+    # A later writer that recreates a pruned path owns it; the install must refuse.
+    [IO.File]::WriteAllText((Join-Path $pruneTarget 'stale.dll'),'later-writer')
+    $failed=$false
+    try{Install-ToolboxRelease $pruneRelease $pruneTarget}catch{$failed=$_.Exception.Message -match 'Production file changed'}
+    Assert $failed 'pruned path drift is detected'
+    Assert ([IO.File]::ReadAllText((Join-Path $pruneTarget 'stale.dll')) -eq 'later-writer') 'later writer survives the refused install'
     [Console]::Out.WriteLine('PASS: release transaction tests')
 } finally {
     # Verify our unique absolute workspace before recursive cleanup.

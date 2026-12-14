@@ -107,7 +107,8 @@ def main() -> int:
         print(json.dumps({'status': 'ok', **result}, ensure_ascii=False)); return 0
     except (ValueError, OSError, TypeError, KeyError) as error:
         # Never return exception text: TOML/parser errors can contain credentials.
-        code = 'settings_changed_reload' if isinstance(error, CredentialError) and str(error) == 'settings_changed_reload' else 'credentials_not_saved'
+        # Only fixed enumeration codes leave this process; parser/TOML text never does.
+        code = str(error) if isinstance(error, CredentialError) and str(error) in {'settings_changed_reload', 'invalid_request', 'invalid_field', 'invalid_credentials', 'invalid_credentials_pair'} else 'credentials_not_saved'
         print(json.dumps({'status': 'error', 'code': code})); return 1
 
 

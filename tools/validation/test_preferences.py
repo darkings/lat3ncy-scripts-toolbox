@@ -161,6 +161,24 @@ class PreferencesTests(unittest.TestCase):
                    expected_base_revision=preview['base_revision'])
         self.assertEqual({'tts': {'rate': '+25%'}}, prefs.read_overlay()[0])
 
+    def test_section_reset_removes_overrides_instead_of_pinning_defaults(self):
+        prefs.save({'translate': {'target_language': 'en'}, 'tts': {'rate': '+20%'}},
+                   prefs.snapshot()['revision'])
+        preview = prefs.snapshot(proposed={})
+        result = prefs.save({'translate': {'target_language': 'en'}, 'tts': preview['values']['tts']},
+                            preview['revision'], reset_section='tts',
+                            expected_base_revision=preview['base_revision'])
+        self.assertEqual({'translate': {'target_language': 'en'}}, prefs.read_overlay()[0])
+        self.assertNotIn('tts', json.loads(prefs.preference_path().read_text())['values'])
+        self.assertEqual('+0%', result['values']['tts']['rate'])
+        config = self.repo / 'tools/tts/config.toml'
+        original = config.read_bytes()
+        try:
+            config.write_bytes(original + b'\nrate="+30%"\n')
+            self.assertEqual('+30%', prefs.snapshot()['values']['tts']['rate'])
+        finally:
+            config.write_bytes(original)
+
     def test_reset_rejects_intervening_save_and_preserves_newer_settings(self):
         preview = prefs.snapshot(proposed={})
         saved = prefs.save({'tts': {'rate': '+30%'}}, preview['revision'])

@@ -57,6 +57,7 @@ internal sealed class ToolboxSettingsWindow : Window
     bool _defaultsPreviewed;
     bool _reloading;
     bool _startingReload;
+    bool _reloadRefreshing;
     int _saveActions;
     TaskCompletionSource<JsonElement>? _reloadCompletion;
     string _reloadId = "";
@@ -402,6 +403,12 @@ internal sealed class ToolboxSettingsWindow : Window
     void RetargetTranslation(string oldRevision, string current)
     { _moduleForms.GetValueOrDefault("translate")?.RetargetRevision(oldRevision, current); _credentials?.RetargetRevision(oldRevision, current); }
     static bool HasChanges(object request) => JsonSerializer.SerializeToElement(request).GetProperty("changes").EnumerateObject().Any();
+    static string? CredentialMessage(string code) => code switch
+    {
+        "invalid_credentials_pair" => "此服务的 ID 和 Secret 需同时填写，请补全后重试。",
+        "invalid_credentials" => "密钥格式无效，请检查后重新输入。",
+        _ => null,
+    };
 
     async Task<bool> FlushAsync()
     {
@@ -410,7 +417,9 @@ internal sealed class ToolboxSettingsWindow : Window
         bool success = true;
         try
         {
-            if (_pending.Count > 0) _status.Text = "正在保存…";
+            // Nothing to commit: keep the current status and skip the reload refresh.
+            if (_pending.Count == 0) return true;
+            _status.Text = "正在保存…";
             foreach (string page in _pending.ToArray())
             {
                 _pending.Remove(page);
@@ -420,7 +429,7 @@ internal sealed class ToolboxSettingsWindow : Window
                     _pending.Add(page); success = false;
                     bool invalid = _moduleForms.GetValueOrDefault(page)?.ShowValidation(error.Message) == true;
                     string? conflict = _controlForms.GetValueOrDefault(page)?.ConflictMessage(error.Message);
-                    _saveErrors[page] = conflict ?? (error.Message == "settings_changed_reload" ? "配置已被其他窗口修改，当前输入已保留。可重新读取此页后修改。"
+                    _saveErrors[page] = conflict ?? CredentialMessage(error.Message) ?? (error.Message == "settings_changed_reload" ? "配置已被其他窗口修改，当前输入已保留。可重新读取此页后修改。"
                         : invalid ? "请修正标记的字段，修正后自动保存。" : "自动保存失败，当前输入已保留。请检查配置格式和目录写入权限。");
                     HudLog.Line("settings-autosave=failed page=" + page + " kind=" + error.GetType().Name);
                 }
@@ -511,7 +520,9 @@ internal sealed class ToolboxSettingsWindow : Window
     }
     async Task RefreshReloadAsync()
     {
-        if (_closed) return;
+        // One snapshot at a time: a slow helper must not stack python.exe processes.
+        if (_closed || _reloadRefreshing) return;
+        _reloadRefreshing = true;
         try
         {
             var data = await PreferencesBridge.RunReloadAsync(null, _lifetime.Token);
@@ -534,6 +545,7 @@ internal sealed class ToolboxSettingsWindow : Window
             }
         }
         catch { if (_reloading) _status.Text = "正在等待重载结果…"; }
+        finally { _reloadRefreshing = false; }
     }
     async Task ApplyReloadAsync()
     {
@@ -603,7 +615,10 @@ internal sealed class ToolboxSettingsWindow : Window
         if (_pending.Count > 0 || _error.IsOpen) throw new InvalidOperationException("native_autosave_timer_failed");
         var prefs = await PreferencesBridge.RunAsync(null, _lifetime.Token);
         if (prefs.GetProperty("values").GetProperty("translate").GetProperty("target_language").GetString() != "en") throw new InvalidOperationException("native_autosave_readback");
-        SelectModule("tts"); await _moduleLoad; _preferenceForms["tts"].SetProbeValue("rate", 5);
+        SelectModule("tts"); await _moduleLoad;
+        // An empty flush must not rewrite the status or fetch the reload snapshot again.
+        string status = _status.Text; if (!await FlushAsync() || _status.Text != status) throw new InvalidOperationException("native_empty_flush_changed_status");
+        _preferenceForms["tts"].SetProbeValue("rate", 5);
         var searchTarget = (await _search.CatalogAsync()).Single(item => item.Page == "translate" && item.Kind == "preference" && item.Target == "target_language");
         await RevealSearchAsync(searchTarget);
         if (_module != "translate") throw new InvalidOperationException("native_search_navigation_failed");

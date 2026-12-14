@@ -26,7 +26,8 @@ function Get-SettingsRecordingState {
 function Assert-SettingsReloadRequest {
     param($Request, [string]$RequestId, [long]$Now)
     if ($RequestId -cnotmatch '^[0-9a-f]{32}$' -or $Request.id -isnot [string] -or $Request.id -cne $RequestId -or $Request.version -isnot [int] -or $Request.version -ne 1) { throw 'reload-id' }
-    if ($Request.actions -isnot [string] -or $Request.owner_ticks -isnot [string] -or $Request.created_unix -isnot [long] -and $Request.created_unix -isnot [int]) { throw 'reload-type' }
+    # -or and -and share a precedence level and bind left to right; group the integer pair.
+    if ($Request.actions -isnot [string] -or $Request.owner_ticks -isnot [string] -or ($Request.created_unix -isnot [long] -and $Request.created_unix -isnot [int])) { throw 'reload-type' }
     $actions = @(([string]$Request.actions).Split(','))
     if ($actions.Count -lt 1 -or $actions.Count -gt 3 -or @($actions | Select-Object -Unique).Count -ne $actions.Count) { throw 'reload-actions' }
     $allowed = @('version','id','actions','owner_pid','owner_ticks','created_unix')

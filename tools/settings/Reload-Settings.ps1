@@ -13,10 +13,12 @@ $mutex = [Threading.Mutex]::new($false,('Local\lat3ncy-settings-reload-'+$scope)
 $owned=$false
 try {
     try { $owned=$mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned=$true }
+    # A worker without the lease exits before touching shared state, so a duplicate
+    # launch cannot overwrite the owner's running marker or its identity.
+    if(-not $owned){exit 1}
     $request = Read-SettingsReloadJson $requestPath
     $actions = @(Assert-SettingsReloadRequest $request $RequestId ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))
     Assert-SettingsReloadOwner $request $repo
-    if(-not $owned){Write-SettingsReloadResult $resultPath @{id=$RequestId;status='completed';completed='';failed=($actions -join ',');errors=@{busy='busy'}};exit 1}
     if (Test-Path -LiteralPath $resultPath) {
         $prior = Read-SettingsReloadJson $resultPath
         if ($prior.id -eq $RequestId -and $prior.status -eq 'completed') { exit 0 }

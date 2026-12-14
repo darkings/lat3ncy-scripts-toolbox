@@ -51,7 +51,7 @@ try {
     $stampFile=Join-Path $source '.source-stamp'
     if(-not(Test-Path $stampFile) -or [IO.File]::ReadAllText($stampFile).Trim() -ne $stamp){throw 'Missing/stale test-out; run ahk/tests/run-tests.ps1 -BuildImeHud first'}
     Invoke-ToolboxReleaseProcess (Join-Path $source 'ImeHudWinUi.exe') @('--self-test')
-    $changes=@(Get-ToolboxReleaseChanges $source $target)
+    $changes=@(Get-ToolboxReleaseChanges $source $target -PruneDirectory '.')
     if($PlanOnly){[pscustomobject]@{Action='plan';SourceStamp=$stamp;ChangedFiles=@($changes | ForEach-Object {$_.Relative})} | ConvertTo-Json -Depth 5;return}
     if(-not $changes.Count -and -not $ForceReload){
         $health=Test-ToolboxReleaseRuntime $repo

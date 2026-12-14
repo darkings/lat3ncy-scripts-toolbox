@@ -39,3 +39,6 @@ try {
 } finally {
     try {Clear-RgbQuitRequest $quitFlag $quitId}finally{Exit-RgbOperation $lease}
 }
+# In-process callers read $LASTEXITCODE; a clean stop must report success.
+exit 0
+

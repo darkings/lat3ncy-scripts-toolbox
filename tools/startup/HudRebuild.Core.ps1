@@ -98,7 +98,7 @@ function Invoke-ToolboxHudRebuild {
             throw 'Maintenance cancelled before deployment'
         }
         $bundle=Join-Path $work 'bundle'
-        $changes=@(Get-ToolboxReleaseChanges $bundle $repoPath)
+        $changes=@(Get-ToolboxReleaseChanges $bundle $repoPath -PruneDirectory 'tools\ime-hud-winui\out')
         if($PlanOnly){return [pscustomobject]@{Action='plan';Work=$work;ChangedFiles=@($changes | ForEach-Object {$_.Relative})}}
         $release=Join-Path $repoPath ('.tmp\releases\hud-'+[guid]::NewGuid().ToString('N'))
         $null=Join-ToolboxReleasePath $repoPath ($release.Substring($repoPath.TrimEnd('\').Length).TrimStart('\')+'\probe')

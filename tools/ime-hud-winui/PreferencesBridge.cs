@@ -31,11 +31,22 @@ internal static class PreferencesBridge
         return result;
     }
 
-    public static Task<JsonElement> RunConfigurationAsync(string module, object? request, CancellationToken cancellation)
+    public static async Task<JsonElement> RunConfigurationAsync(string module, object? request, CancellationToken cancellation)
     {
         if (module is not ("translate" or "tts" or "ocr" or "audio" or "theme" or "power" or "rgb" or "capture" or "raycast"))
             throw new ArgumentException("settings_unavailable");
-        return RunHelperAsync("toolbox_configuration.py", request, cancellation, new[] { "--module", module }, 262144);
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? ConfigurationBridgeService.GetSnapshotJson(repo, module)
+                : ConfigurationBridgeService.ApplyRequestJson(repo, module, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
     }
 
     public static async Task<JsonElement> RunControlsAsync(object? request, CancellationToken cancellation)
@@ -88,13 +99,14 @@ internal static class PreferencesBridge
     }
 
     public static Task<JsonElement> RunStatusAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) }, 16384, seconds: 20);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(StatusBridgeService.GetStatusJson(ResolveRepoRootOrThrow(), Environment.ProcessId));
+        }, cancellation);
 
     public static Task<JsonElement> RunFullStatusAsync(CancellationToken cancellation) =>
         RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--full" }, 16384, seconds: 75);
-
-    static readonly object SearchCacheGate = new();
-    static (string Repo, JsonElement Catalog)? _cachedSearchCatalog;
 
     static string ResolveRepoRootOrThrow()
     {
@@ -146,26 +158,12 @@ internal static class PreferencesBridge
         return result;
     }
 
-    public static async Task<JsonElement> RunSearchCatalogAsync(CancellationToken cancellation)
-    {
-        if (ProbeTools == null)
+    public static Task<JsonElement> RunSearchCatalogAsync(CancellationToken cancellation) =>
+        Task.Run(() =>
         {
-            string? repo = RepoLocator.FindRepositoryRoot();
-            if (repo != null)
-            {
-                lock (SearchCacheGate)
-                {
-                    if (_cachedSearchCatalog is { } hit && string.Equals(hit.Repo, repo, StringComparison.OrdinalIgnoreCase))
-                        return hit.Catalog.Clone();
-                }
-                JsonElement fetched = await RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
-                lock (SearchCacheGate)
-                    _cachedSearchCatalog = (repo, fetched.Clone());
-                return fetched;
-            }
-        }
-        return await RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
-    }
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(SettingsSearchCatalogService.GetCatalogJson());
+        }, cancellation);
 
     static readonly Lazy<string> ResolvedPython = new(LocatePythonExe);
 

@@ -384,6 +384,51 @@ internal static class Program
                 catch (InvalidOperationException ex) { conflict = ex.Message == "hotkey_conflict_SpeakSelectedText_TranslateSelectedText"; }
                 Assert(conflict, "Duplicate CapsLock & s binding must raise hotkey_conflict_SpeakSelectedText_TranslateSelectedText");
             });
+
+            Run("ConfigurationBridgeService validates, writes TOML & marks reload pending", () =>
+            {
+                string repo = Path.Combine(tempRoot, "cfg-repo");
+                string themeDir = Path.Combine(repo, "tools", "theme-scheduler");
+                Directory.CreateDirectory(themeDir);
+                File.WriteAllText(Path.Combine(themeDir, "config.toml"), "# header\n[schedule]\nfixed_light_time = \"07:00\"\n");
+
+                using var snap = System.Text.Json.JsonDocument.Parse(ConfigurationBridgeService.GetSnapshotJson(repo, "theme"));
+                string rev = snap.RootElement.GetProperty("revision").GetString()!;
+
+                bool badTime = false;
+                try
+                {
+                    ConfigurationBridgeService.ApplyRequestJson(repo, "theme", new
+                    {
+                        revision = rev,
+                        changes = new Dictionary<string, object> { ["schedule.fixed_light_time"] = "25:99" }
+                    });
+                }
+                catch (InvalidOperationException ex) { badTime = ex.Message == "invalid_schedule.fixed_light_time"; }
+                Assert(badTime, "Invalid HH:mm must throw invalid_schedule.fixed_light_time");
+
+                using var saved = System.Text.Json.JsonDocument.Parse(ConfigurationBridgeService.ApplyRequestJson(repo, "theme", new
+                {
+                    revision = rev,
+                    changes = new Dictionary<string, object> { ["schedule.fixed_light_time"] = "08:15" }
+                }));
+                Assert(File.ReadAllText(Path.Combine(themeDir, "config.toml")).Contains("08:15"), "Updated time must be written");
+                using var reloadSnap = System.Text.Json.JsonDocument.Parse(ReloadCoordinatorService.GetSnapshotJson(repo));
+                Assert(reloadSnap.RootElement.GetProperty("pending").GetArrayLength() == 1, "Schedule change must mark theme pending");
+            });
+
+            Run("SettingsSearchCatalogService and StatusBridgeService return valid contracts", () =>
+            {
+                using var cat = System.Text.Json.JsonDocument.Parse(SettingsSearchCatalogService.GetCatalogJson());
+                Assert(cat.RootElement.GetProperty("status").GetString() == "ok", "Catalog status must be ok");
+                Assert(cat.RootElement.GetProperty("items").GetArrayLength() >= 100, "Catalog should contain all pages/fields/controls");
+
+                string realRepo = RepoLocator.FindRepositoryRoot()!;
+                using var st = System.Text.Json.JsonDocument.Parse(StatusBridgeService.GetStatusJson(realRepo, Environment.ProcessId));
+                Assert(st.RootElement.GetProperty("status").GetString() == "ok", "Status must be ok");
+                Assert(st.RootElement.GetProperty("components").GetArrayLength() == 5, "Expected 5 resident components");
+                Assert(st.RootElement.GetProperty("commit").GetString()!.Length == 40, "Expected 40-hex git commit SHA");
+            });
         }
         finally
         {

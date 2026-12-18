@@ -71,6 +71,9 @@ public static partial class ControlsBridgeService
         new("FindMouse", "摇动定位指针", "", "resident"),
     ];
 
+    public static IReadOnlyList<(string Id, string Label, string Kind)> FeatureCatalog { get; } =
+        Features.Select(f => (f.Id, f.Label, f.Kind)).ToArray();
+
     private const string KeyPattern =
         @"(?:[A-Za-z0-9]|[.,/;=\[\]-]|F(?:[1-9]|1\d|2[0-4])|sc[0-9A-Fa-f]{3}|vk[0-9A-Fa-f]{2}|Tab|Space|Enter|Esc|Escape|Backspace|Delete|Insert|Home|End|PgUp|PgDn|Up|Down|Left|Right|AppsKey|PrintScreen|Pause|ScrollLock|NumLock|Numpad(?:[0-9]|Add|Sub|Mult|Div|Dot|Enter))";
 

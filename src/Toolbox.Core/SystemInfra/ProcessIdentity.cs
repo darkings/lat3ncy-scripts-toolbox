@@ -29,7 +29,43 @@ public static class ProcessIdentity
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint exitCode);
 
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, char[] lpExeName, ref uint lpdwSize);
+
     private const uint STILL_ACTIVE = 259;
+
+    public static (QueryResult Status, string? ImagePath, long CreationFileTimeUtc) TryGetIdentity(int pid)
+    {
+        if (pid <= 0)
+            return (QueryResult.Exited, null, 0);
+
+        IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProcess == IntPtr.Zero)
+        {
+            int err = Marshal.GetLastWin32Error();
+            return err == 5 ? (QueryResult.AccessDenied, null, 0) : (QueryResult.Exited, null, 0);
+        }
+
+        try
+        {
+            if (GetExitCodeProcess(hProcess, out uint exitCode) && exitCode != STILL_ACTIVE)
+                return (QueryResult.Exited, null, 0);
+
+            char[] buf = new char[1024];
+            uint len = (uint)buf.Length;
+            if (!QueryFullProcessImageNameW(hProcess, 0, buf, ref len))
+                return (QueryResult.AccessDenied, null, 0);
+
+            if (!GetProcessTimes(hProcess, out long creation, out _, out _, out _))
+                return (QueryResult.AccessDenied, null, 0);
+
+            return (QueryResult.Alive, new string(buf, 0, (int)len), creation);
+        }
+        finally
+        {
+            CloseHandle(hProcess);
+        }
+    }
 
     public enum QueryResult
     {

@@ -31,6 +31,19 @@ public static partial class ReloadCoordinatorService
     [GeneratedRegex("^[0-9a-f]{64}$")]
     private static partial Regex Sha256Regex();
 
+    public static void MarkPending(string repoRoot, string module, IEnumerable<string> keys, string digest)
+    {
+        if (!Modules.ContainsKey(module)) return;
+        if (module == "theme" && !keys.Any(k => k.StartsWith("schedule.", StringComparison.Ordinal))) return;
+        if (!Sha256Regex().IsMatch(digest)) return;
+        lock (WriteGate)
+        {
+            var data = ReadPending(repoRoot);
+            data[module] = digest;
+            WriteStateObject(repoRoot, "pending", data);
+        }
+    }
+
     public static string GetSnapshotJson(string repoRoot)
     {
         var snap = BuildSnapshot(repoRoot);

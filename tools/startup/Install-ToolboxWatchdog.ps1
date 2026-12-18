@@ -9,17 +9,21 @@
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$watchdogBg = Join-Path $repoRoot 'out\toolbox-bg.exe'
 $watchdogVbs = Join-Path $PSScriptRoot 'Watchdog-Launch.vbs'
 $ensureScript = Join-Path $PSScriptRoot 'Ensure-ToolboxRunning.ps1'
 $taskName = 'Lat3ncyToolbox-Watchdog'
 
-foreach ($p in @($watchdogVbs, $ensureScript)) {
-  if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
-    throw "Missing file: $p"
+if (Test-Path -LiteralPath $watchdogBg -PathType Leaf) {
+  $action = New-ScheduledTaskAction -Execute $watchdogBg -Argument 'watchdog' -WorkingDirectory $repoRoot
+} else {
+  foreach ($p in @($watchdogVbs, $ensureScript)) {
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+      throw "Missing file: $p"
+    }
   }
+  $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('//B "{0}"' -f $watchdogVbs)
 }
-
-$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('//B "{0}"' -f $watchdogVbs)
 
 # Trigger: once at logon, then every 5 minutes for a long horizon.
 $logon = New-ScheduledTaskTrigger -AtLogOn
@@ -39,7 +43,7 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($logon, $repeat) `
   -Settings $settings -Principal $principal `
-  -Description 'Lat3ncy Toolbox - start main.ahk when it is not running' -Force | Out-Null
+  -Description 'Lat3ncy Toolbox - start main.ahk when it is not running' -Force -ErrorAction Stop | Out-Null
 
 Write-Host "Registered: $taskName"
 Get-ScheduledTask -TaskName $taskName | Select-Object TaskName,State | Format-Table -AutoSize

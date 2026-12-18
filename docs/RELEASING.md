@@ -40,10 +40,15 @@ python tools/raycast-scripts/ocr/install-deps.py --check
 准备好所需环境后，在仓库根目录运行：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/startup/Rebuild-ToolboxHud.ps1
+# 推荐：构建并发布 .NET 10 根目录方案（含 WinUI HUD）到 out\
+.\scripts\Build-Toolbox.ps1 -IncludeWinUi
+
+# 注册看护任务（toolbox-bg.exe，普通权限）并清理旧版 Theme-* 计划任务（需管理员终端）
+# 如需同时隔离部署 PowerPolicyHost.exe 到 %ProgramFiles%，追加 -InstallElevatedPowerPolicy
+.\scripts\Install-Toolbox.ps1
 ```
 
-该入口构建并验证 HUD 与 anchor，部署后启动本仓库 AHK，并检查运行状态。以后的普通启动使用 `tools/startup/Start-Toolbox.ps1`。电源、主题计划、灯光服务按需单独安装，见各模块 README。
+若仅需沿用旧复合发布事务重建 HUD 与 anchor，可运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/startup/Rebuild-ToolboxHud.ps1`。以后的普通重启可使用 `tools/raycast-scripts/restart-autohotkey.ps1` 或 `tools/startup/Start-Toolbox.ps1`。主题调度已内置于常驻 `ImeHudWinUi.exe`，RGB 灯光按需单独安装，见各模块 README。
 
 ## 构建与验证
 

@@ -124,6 +124,14 @@ function Show-SystemToast
     {
       return $false
     }
+    $cliExe = Join-Path $repositoryRoot 'out\toolbox-cli.exe'
+    if (Test-Path -LiteralPath $cliExe -PathType Leaf)
+    {
+      if (Start-ToolboxNotifyProcess -FilePath $cliExe -Arguments @('toast', '--title', $Title, '--message', $Message))
+      {
+        return $true
+      }
+    }
     $toastScript = Join-Path $repositoryRoot 'shared\notify\toast.ps1'
     if (-not (Test-Path -LiteralPath $toastScript -PathType Leaf))
     {

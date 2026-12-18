@@ -1,12 +1,16 @@
 # 启动、看护与部署
 
-`Start-Toolbox.ps1` 解析 AHK v2 引擎并启动本仓库的 `ahk/main.ahk`。`Ensure-ToolboxRunning.ps1` 是登录及每 5 分钟运行的看门狗：只在确认缺失时拉起，不杀健康进程。
+推荐使用根目录统一脚本 `.\scripts\Build-Toolbox.ps1 -IncludeWinUi` 与 `.\scripts\Install-Toolbox.ps1`（需管理员终端）注册 `Lat3ncyToolbox-Watchdog`（以普通权限运行无窗 `out\toolbox-bg.exe watchdog`，不依赖 VBS）并清理旧版 5 个 `Theme-*` 计划任务；追加 `-InstallElevatedPowerPolicy` 可将高权 `PowerPolicyHost.exe` 隔离部署到 `%ProgramFiles%\Lat3ncyToolbox\PowerPolicy\`（只读 ACL）。
+
+`Start-Toolbox.ps1` 解析 AHK v2 引擎并启动本仓库的 `ahk/main.ahk`。`Ensure-ToolboxRunning.ps1` 是兼容旧链路的登录及每 5 分钟看门狗：只在确认缺失时拉起，不杀健康进程。
 
 ## PowerPolicy 身份
 
-提权进程的命令行可能对普通看门狗不可见。状态文件因此携带脚本绝对路径、仓库路径、PID、进程创建 FILETIME、启动时源码/配置 SHA-256 指纹。看门狗交叉验证这些字段和活进程创建时间，再使用心跳；未通过时回退 CIM，不把查询失败当成进程缺失。
+同时支持两代心跳格式（均在 60 秒有效窗口与 5 秒未来偏差内校验活进程创建 FILETIME）：
+- **v2（`PowerPolicyHost.exe`）**：`version = 2`、`host = "PowerPolicyHost.exe"`、`repoRoot`、`pid`、`creationFileTimeUtc`、`updatedUtc`。
+- **v1（旧 `PowerPolicy.ps1`）**：`identityVersion = 1`、脚本绝对路径、仓库路径、PID、进程创建 FILETIME、启动时源码/配置 SHA-256 指纹。
 
-心跳有效窗口为 60 秒，未来偏差最多 5 秒。状态含义：
+未通过时回退 CIM，不把查询失败当成进程缺失。
 
 时间读取兼容 Windows PowerShell 5.1 的 JSON 字符串与 PowerShell 7 自动转换的 DateTime，保留时区；CI 同时运行这两种宿主的身份测试。
 

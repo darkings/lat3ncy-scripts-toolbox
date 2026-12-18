@@ -31,11 +31,38 @@ internal static class PreferencesBridge
     public static Task<JsonElement> RunControlsAsync(object? request, CancellationToken cancellation) =>
         RunHelperAsync("toolbox_controls.py", request, cancellation, Array.Empty<string>(), 65536);
 
-    public static Task<JsonElement> RunCredentialsAsync(object? request, CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_credentials.py", request, cancellation, Array.Empty<string>(), 16384);
+    public static async Task<JsonElement> RunCredentialsAsync(object? request, CancellationToken cancellation)
+    {
+        string repo = ResolveRepoRootOrThrow();
+        string? vaultOverride = ProbeTools != null ? Path.Combine(repo, ".toolbox-state", "probe-credentials.dpapi") : null;
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? CredentialsBridgeService.GetSnapshotJson(repo, vaultOverride)
+                : CredentialsBridgeService.ApplyRequestJson(repo, request, vaultOverride);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
-    public static Task<JsonElement> RunReloadAsync(object? request, CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_reload.py", request, cancellation, Array.Empty<string>(), 16384);
+    public static async Task<JsonElement> RunReloadAsync(object? request, CancellationToken cancellation)
+    {
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? ReloadCoordinatorService.GetSnapshotJson(repo)
+                : ReloadCoordinatorService.ApplyRequestJson(repo, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
     public static Task<JsonElement> RunStatusAsync(CancellationToken cancellation) =>
         RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) }, 16384, seconds: 20);

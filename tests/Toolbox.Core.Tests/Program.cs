@@ -264,6 +264,63 @@ internal static class Program
                 Assert(!snap.Contains("shot.png"), "Snapshot must never leak file paths");
                 Assert(CaptureActivityService.GetRecordingState(repo, now) == "idle", "No record session should be idle");
             });
+
+            Run("CredentialsBridgeService saves to DPAPI vault, clears TOML plaintext & validates pairs", () =>
+            {
+                string repo = Path.Combine(tempRoot, "cred-repo");
+                string cfgDir = Path.Combine(repo, "tools", "translate");
+                Directory.CreateDirectory(cfgDir);
+                string cfgPath = Path.Combine(cfgDir, "config.toml");
+                string vault = Path.Combine(repo, "vault.dpapi");
+                File.WriteAllText(cfgPath, "# keep\n[tencent]\nsecret_id = \"\"\nsecret_key = \"\"\nprefer_config_credentials = false\n");
+
+                using var snapDoc = System.Text.Json.JsonDocument.Parse(CredentialsBridgeService.GetSnapshotJson(repo, vault));
+                string rev = snapDoc.RootElement.GetProperty("revision").GetString()!;
+
+                bool pairErr = false;
+                try { CredentialsBridgeService.ApplyRequestJson(repo, new { provider = "tencent", revision = rev, changes = new { secret_id = "ONLY_ID" } }, vault); }
+                catch (InvalidOperationException ex) { pairErr = ex.Message == "invalid_credentials_pair"; }
+                Assert(pairErr, "Expected invalid_credentials_pair");
+
+                using var savedDoc = System.Text.Json.JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo,
+                    new { provider = "tencent", revision = rev, changes = new { secret_id = "ID_1", secret_key = "KEY_2" } }, vault));
+                var fields = savedDoc.RootElement.GetProperty("providers")[0].GetProperty("fields");
+                Assert(fields[0].GetProperty("source").GetString() == "dpapi", "Expected dpapi source after save");
+                string afterToml = File.ReadAllText(cfgPath);
+                Assert(!afterToml.Contains("ID_1") && !afterToml.Contains("KEY_2") && afterToml.Contains("# keep"), "TOML must stay plaintext-free and keep comments");
+
+                string rev2 = savedDoc.RootElement.GetProperty("revision").GetString()!;
+                using var clearedDoc = System.Text.Json.JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo,
+                    new { provider = "tencent", revision = rev2, clear = true }, vault));
+                Assert(CredentialStore.LoadAll(vault).Count == 0, "DPAPI vault should be empty after clear");
+            });
+
+            Run("ReloadCoordinatorService submits request, blocks busy & reconciles completed", () =>
+            {
+                string repo = Path.Combine(tempRoot, "reload-repo");
+                string stateDir = Path.Combine(repo, ".toolbox-state");
+                string themeDir = Path.Combine(repo, "tools", "theme-scheduler");
+                Directory.CreateDirectory(stateDir);
+                Directory.CreateDirectory(themeDir);
+                byte[] cfgBytes = System.Text.Encoding.UTF8.GetBytes("[schedule]\n");
+                File.WriteAllBytes(Path.Combine(themeDir, "config.toml"), cfgBytes);
+                string cfgRev = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cfgBytes)).ToLowerInvariant();
+                File.WriteAllText(Path.Combine(stateDir, "reload-pending.json"), $"{{\"theme\":\"{cfgRev}\"}}");
+
+                using var reqDoc = System.Text.Json.JsonDocument.Parse(ReloadCoordinatorService.ApplyRequestJson(repo, new { action = "reload" }));
+                string reqId = reqDoc.RootElement.GetProperty("id").GetString()!;
+                Assert(reqId.Length == 32, "Expected 32-hex reload id");
+
+                bool busy = false;
+                try { ReloadCoordinatorService.ApplyRequestJson(repo, new { action = "reload" }); }
+                catch (InvalidOperationException ex) { busy = ex.Message == "reload_busy"; }
+                Assert(busy, "Second reload while pending must throw reload_busy");
+
+                File.WriteAllText(Path.Combine(stateDir, "reload-result.json"),
+                    $"{{\"id\":\"{reqId}\",\"status\":\"completed\",\"completed\":\"theme\",\"failed\":\"\"}}");
+                using var snapAfter = System.Text.Json.JsonDocument.Parse(ReloadCoordinatorService.GetSnapshotJson(repo));
+                Assert(snapAfter.RootElement.GetProperty("pending").GetArrayLength() == 0, "Completed module should be reconciled out of pending");
+            });
         }
         finally
         {

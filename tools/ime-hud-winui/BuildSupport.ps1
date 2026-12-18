@@ -58,6 +58,8 @@ function Invoke-ImeHudBuild
     -r win-x64 `
     --self-contained false `
     '-p:Platform=x64' `
+    '-nr:false' `
+    '-p:UseSharedCompilation=false' `
     -o $OutDir
   if ($LASTEXITCODE -ne 0)
   {

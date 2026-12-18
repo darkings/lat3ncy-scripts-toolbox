@@ -80,7 +80,7 @@ internal sealed class ModuleConfigurationForm
 
     static string GroupLabel(string group) => group switch
     {
-        "general" => "常规", "commands" => "日常命令", "maintenance" => "维护命令", "screenshot" => "截图", "record" => "录屏", "cache" => "缓存", "tencent" => "腾讯云", "aliyun" => "阿里云",
+        "general" => "常规", "commands" => "日常命令", "maintenance" => "维护命令", "screenshot" => "截图", "record" => "录屏", "cache" => "缓存", "tencent" => "腾讯云", "aliyun" => "阿里云", "openai" => "OpenAI / Ollama",
         "models.default" => "标准 OCR 模型", "models.mobile" => "轻量 OCR 模型", "preferred" => "首选设备与匹配",
         "behavior" => "运行行为", "tts" => "朗读联动", "schedule" => "自动切换时间", "mode_settings" => "深浅色联动",
         "wallpaper" => "桌面与锁屏壁纸", "theme_settings" => "Windows 主题", "cursor" => "鼠标指针方案",

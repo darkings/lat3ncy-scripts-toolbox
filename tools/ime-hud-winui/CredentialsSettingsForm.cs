@@ -14,11 +14,12 @@ internal sealed class CredentialsSettingsForm
     public string Revision { get; private set; }
     public bool HasChanges => _providers.Values.Any(fields => fields.Values.Any(item => item.input.Password.Length > 0));
     public event Action? Edited;
+    public event Action<string>? ClearRequested;
 
     public CredentialsSettingsForm(JsonElement data)
     {
         Revision = data.GetProperty("revision").GetString()!;
-        Root.Children.Add(SettingsUi.Hint("密钥仅保存在本机翻译配置中，不回显已有值。首次请填写 ID 和 Secret，离开文本框自动保存；留空保留原值。恢复默认保留密钥。Google 保底接口不需要密钥。"));
+        Root.Children.Add(SettingsUi.Hint("密钥仅加密保存在本机 Windows DPAPI 保险库中，不写入配置文件，不回显已有值。填写后离开文本框自动保存；留空保留原值。恢复默认保留密钥。Google 保底与本地 Ollama 无需密钥。"));
         foreach (JsonElement provider in data.GetProperty("providers").EnumerateArray())
         {
             string id = provider.GetProperty("id").GetString()!;
@@ -37,6 +38,10 @@ internal sealed class CredentialsSettingsForm
                 var state = SettingsUi.Hint(Describe(field));
                 panel.Children.Add(input); panel.Children.Add(state); fields[key] = (input, state);
             }
+            var clearButton = new Button { Content = "清除已保存密钥", HorizontalAlignment = HorizontalAlignment.Left };
+            string providerId = id;
+            clearButton.Click += (_, _) => ClearRequested?.Invoke(providerId);
+            panel.Children.Add(clearButton);
             var expander = new Expander { Header = label + "密钥", Content = panel,
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             Root.Children.Add(expander); _searchGroups[id] = expander;
@@ -59,6 +64,15 @@ internal sealed class CredentialsSettingsForm
         string id = submitted.GetProperty("provider").GetString()!;
         foreach (var change in submitted.GetProperty("changes").EnumerateObject())
             if (_providers[id][change.Name].input.Password == change.Value.GetString()) _providers[id][change.Name].input.Password = "";
+        foreach (var provider in data.GetProperty("providers").EnumerateArray())
+            foreach (var field in provider.GetProperty("fields").EnumerateArray())
+                _providers[provider.GetProperty("id").GetString()!][field.GetProperty("id").GetString()!].state.Text = Describe(field);
+    }
+    public void AcceptCleared(JsonElement data, string providerId)
+    {
+        Revision = data.GetProperty("revision").GetString()!;
+        if (_providers.TryGetValue(providerId, out var fields))
+            foreach (var entry in fields.Values) entry.input.Password = "";
         foreach (var provider in data.GetProperty("providers").EnumerateArray())
             foreach (var field in provider.GetProperty("fields").EnumerateArray())
                 _providers[provider.GetProperty("id").GetString()!][field.GetProperty("id").GetString()!].state.Text = Describe(field);

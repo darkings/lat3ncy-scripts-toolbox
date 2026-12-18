@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Ops;
 using Microsoft.UI.Dispatching;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -188,14 +189,41 @@ internal sealed class ToolboxTray : IDisposable
         try
         {
             AppendMenuW(menu, 0, new UIntPtr(1), "打开工具箱设置");
+            AppendMenuW(menu, 0x0800, UIntPtr.Zero, "");
+            AppendMenuW(menu, 0, new UIntPtr(10), "场景：工作模式");
+            AppendMenuW(menu, 0, new UIntPtr(11), "场景：演示模式");
+            AppendMenuW(menu, 0, new UIntPtr(12), "场景：游戏模式");
+            AppendMenuW(menu, 0, new UIntPtr(13), "场景：恢复切换前");
+            AppendMenuW(menu, 0x0800, UIntPtr.Zero, "");
             AppendMenuW(menu, 0, new UIntPtr(2), "隐藏主托盘图标");
             SetForegroundWindow(_owner);
             uint command = TrackPopupMenu(menu, 0x100 | 0x80, point.X, point.Y, 0, _owner, IntPtr.Zero);
             PostMessageW(_owner, 0, IntPtr.Zero, IntPtr.Zero);
             if (command == 1) _openSettings();
             else if (command == 2) _ = HideFromMenuAsync();
+            else if (command == 10) _ = ApplySceneFromMenuAsync("work");
+            else if (command == 11) _ = ApplySceneFromMenuAsync("presentation");
+            else if (command == 12) _ = ApplySceneFromMenuAsync("gaming");
+            else if (command == 13) _ = ApplySceneFromMenuAsync("restore");
         }
         finally { DestroyMenu(menu); }
+    }
+
+    async Task ApplySceneFromMenuAsync(string scene)
+    {
+        try
+        {
+            string? root = FindRepository();
+            if (root == null) return;
+            await Task.Run(() => scene == "restore"
+                ? SceneProfileService.RestoreJson(root)
+                : SceneProfileService.ApplySceneJson(root, scene), _lifetime.Token);
+            HudLog.Line("toolbox-tray=scene-applied scene=" + scene);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed) HudLog.Line("toolbox-tray=scene-failed kind=" + ex.GetType().Name);
+        }
     }
 
     async Task HideFromMenuAsync()

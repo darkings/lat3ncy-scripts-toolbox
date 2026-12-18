@@ -33,6 +33,10 @@ public static class CredentialsBridgeService
             new("access_key_id", "AccessKey ID", ["ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIYUN_ACCESS_KEY_ID", "ALIBABA_ACCESS_KEY_ID"]),
             new("access_key_secret", "AccessKey Secret", ["ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIYUN_ACCESS_KEY_SECRET", "ALIBABA_ACCESS_KEY_SECRET"]),
         ]),
+        new("openai", "OpenAI / Ollama",
+        [
+            new("api_key", "API Key", ["OPENAI_API_KEY"]),
+        ]),
     ];
 
     public static string GetSnapshotJson(string repoRoot, string? vaultPathOverride = null)

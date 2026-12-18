@@ -13,8 +13,9 @@ $outDir = Join-Path $repoRoot 'out'
 $powerOutDir = Join-Path $outDir 'power-policy'
 $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
 
+try {
 Write-Host "[1/4] Building Toolbox.sln ($Configuration)..." -ForegroundColor Cyan
-& $dotnet build (Join-Path $repoRoot 'Toolbox.sln') -c $Configuration
+& $dotnet build (Join-Path $repoRoot 'Toolbox.sln') -c $Configuration -nr:false -p:UseSharedCompilation=false
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)" }
 
 if (-not $SkipTests) {
@@ -32,11 +33,11 @@ foreach ($proj in @(
     'src\ToolboxBg\ToolboxBg.csproj',
     'src\CursorSizeHost\CursorSizeHost.csproj'
 )) {
-    & $dotnet publish (Join-Path $repoRoot $proj) -c $Configuration -o $outDir --no-self-contained
+    & $dotnet publish (Join-Path $repoRoot $proj) -c $Configuration -o $outDir --no-self-contained -nr:false -p:UseSharedCompilation=false
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $proj" }
 }
 
-& $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained
+& $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained -nr:false -p:UseSharedCompilation=false
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for PowerPolicyHost" }
 
 function Set-ToolboxMediumIntegrity {
@@ -73,3 +74,6 @@ if ($LASTEXITCODE -ne 0) { throw "CursorSizeHost --self-test failed" }
 if ($LASTEXITCODE -ne 0) { throw "PowerPolicyHost --self-test failed" }
 
 Write-Host "Build and verification succeeded: $outDir" -ForegroundColor Green
+} finally {
+    try { & $dotnet build-server shutdown 2>$null | Out-Null } catch {}
+}

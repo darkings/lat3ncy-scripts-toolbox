@@ -4,10 +4,10 @@
 
 ## 能做什么
 
-- **翻译与朗读**：选中文字即可使用，支持长文、重试和播放打断。选用腾讯云时，可在设置中填写密钥并开启 Google 保底。
+- **翻译与朗读**：选中文字即可使用，短文直连原生 `.NET 10` CLI（零 Python 冷启动），支持长文、重试、双语复制、Markdown 导出、本地历史与播放打断。支持腾讯云、阿里云、本地 Ollama / OpenAI 兼容接口（密钥存于 Windows DPAPI 加密保险库）及 Google 保底。
 - **截图与录屏**：截图 OCR、截图翻译，以及保存完成后的复制和额外存档。
 - **窗口与输入**：CapsLock 中英文切换、窗口置顶、同应用窗口切换、智能粘贴。
-- **桌面与设备**：音频输出切换、主题与壁纸、Caffeine 状态图标、电源策略和 RGB 灯光。
+- **桌面与设备**：音频输出切换、内置主题与壁纸调度（支持设置页一键预览）、一键场景模式（工作 / 演示 / 游戏 / 恢复）、多主机 RDP 启动、Caffeine 状态图标、电源策略和 RGB 灯光。
 - **统一设置**：功能开关、快捷键、厂商密钥和模块参数集中管理。
 
 ## 开始使用
@@ -28,7 +28,7 @@
 .\tools\raycast-scripts\restart-autohotkey.ps1
 ```
 
-主题调度（`ThemeHostedService`）已内置于常驻的 `ImeHudWinUi.exe`，不再依赖 5 个独立计划任务；摇鼠寻标（`CursorSizeHost.exe`）、统一 CLI（`out\toolbox-cli.exe`）与无窗看护启动器（`out\toolbox-bg.exe`）均由 `Toolbox.sln` 构建。电源策略和 RGB 灯光按需启用，详见各模块文档。
+主题调度（`ThemeHostedService`）已内置于常驻的 `ImeHudWinUi.exe`，不再依赖 5 个独立计划任务；摇鼠寻标（`CursorSizeHost.exe`）、统一 CLI（`out\toolbox-cli.exe`）与无窗看护启动器（`out\toolbox-bg.exe`）均由 `Toolbox.sln` 构建。`Install-Toolbox.ps1` 同时启用 `.githooks/post-merge`，后续 `git pull` 拉到 C# 变更时自动按需构建部署。电源策略和 RGB 灯光按需启用，详见各模块文档。
 
 ## 打开设置
 

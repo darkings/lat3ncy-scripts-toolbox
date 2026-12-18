@@ -93,6 +93,10 @@ internal sealed class HudHost : IDisposable
         if (_hwnd == IntPtr.Zero)
             throw new InvalidOperationException("CreateWindowExW 失败: " + Marshal.GetLastWin32Error());
         HudLog.Line("create-hwnd=" + _hwnd.ToInt64());
+        // Allow Medium-IL callers (Raycast toolbox-settings.ps1 / non-elevated AHK) to deliver WM_COPYDATA
+        // even if the resident HUD was launched from an elevated terminal.
+        bool uipiAllowed = Native.ChangeWindowMessageFilterEx(_hwnd, Native.WM_COPYDATA, Native.MSGFLT_ALLOW, IntPtr.Zero);
+        HudLog.Line("uipi-copydata-allow=" + uipiAllowed);
 
         ApplyHostChrome();
         HudLog.Line("dwm-ok dark=" + Native.AppsUseDarkMode()

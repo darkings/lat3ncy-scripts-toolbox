@@ -94,11 +94,14 @@ public sealed class WatchdogService
 
     public string? FindAutoHotkeyV2()
     {
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[] candidates =
         [
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AutoHotkey", "v2", "AutoHotkey64.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AutoHotkey", "v2", "AutoHotkeyU64.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AutoHotkey", "v2", "AutoHotkey64.exe")
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AutoHotkey", "v2", "AutoHotkey64.exe"),
+            Path.Combine(userProfile, "scoop", "apps", "autohotkey", "current", "v2", "AutoHotkey64.exe"),
+            Path.Combine(userProfile, "scoop", "apps", "autohotkey", "current", "v2", "AutoHotkeyU64.exe")
         ];
         return candidates.FirstOrDefault(File.Exists);
     }

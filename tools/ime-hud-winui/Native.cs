@@ -47,6 +47,7 @@ internal static class Native
     public const int WM_SETTINGCHANGE = 0x001A;
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const int WM_COPYDATA = 0x004A;
+    public const uint MSGFLT_ALLOW = 1;
     public const int WM_NCHITTEST = 0x0084;
     public const int WM_NCACTIVATE = 0x0086;
     public const int WM_NCLBUTTONDOWN = 0x00A1;
@@ -211,6 +212,9 @@ internal static class Native
     }
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool ChangeWindowMessageFilterEx(IntPtr hwnd, uint message, uint action, IntPtr pChangeFilterStruct);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern ushort RegisterClassExW(ref WNDCLASSEXW lpwcx);

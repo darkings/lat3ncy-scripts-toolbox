@@ -309,7 +309,7 @@ public sealed partial class CaptureService
         catch { }
     }
 
-    private static bool TryCopyFileDropToClipboard(string filePath)
+    public static bool TryCopyFileDropToClipboard(string filePath)
     {
         // CF_HDROP clipboard copy using pure Win32 (no System.Windows.Forms dependency)
         const uint CF_HDROP = 15;

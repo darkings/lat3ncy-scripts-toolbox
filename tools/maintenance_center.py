@@ -17,7 +17,7 @@ LIMIT = 16384
 STAGES = ('idle', 'build', 'verify', 'deploy', 'restore')
 RESULTS = ('idle', 'running', 'succeeded', 'failed', 'cancelled')
 CANCELLABLE = {'build', 'verify'}
-FAILURES = ('cancelled', 'deploy_failed', 'restore_failed', 'verification_failed', 'stage_not_cancellable')
+FAILURES = ('cancelled', 'build_failed', 'verify_failed', 'deploy_failed', 'restore_failed', 'verification_failed', 'stage_not_cancellable')
 
 
 class MaintenanceError(ValueError):

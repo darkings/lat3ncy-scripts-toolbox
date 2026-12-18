@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ops;
 
 namespace Lat3ncyToolbox.ImeHudWinUi;
 
@@ -41,24 +43,79 @@ internal static class PreferencesBridge
     public static Task<JsonElement> RunFullStatusAsync(CancellationToken cancellation) =>
         RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--full" }, 16384, seconds: 75);
 
+    static readonly object SearchCacheGate = new();
+    static (string Repo, JsonElement Catalog)? _cachedSearchCatalog;
+
+    static string ResolveRepoRootOrThrow()
+    {
+        if (ProbeTools != null)
+            return Path.GetDirectoryName(Path.GetFullPath(ProbeTools)) ?? throw new InvalidOperationException("settings_unavailable");
+        return RepoLocator.FindRepositoryRoot() ?? throw new InvalidOperationException("settings_unavailable");
+    }
+
+    static JsonElement ParseCloned(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
     public static Task<JsonElement> RunCaptureActivityAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_capture_activity.py", null, cancellation, Array.Empty<string>(), 16384);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(CaptureActivityService.GetSnapshotJson(ResolveRepoRootOrThrow()));
+        }, cancellation);
 
     public static Task<JsonElement> RunCaptureRecentActionAsync(string mode, string action, CancellationToken cancellation)
     {
         if (mode is not ("Screenshot" or "Record") || action is not ("open" or "reveal" or "copy"))
             throw new ArgumentException("settings_unavailable");
-        return RunHelperAsync("toolbox_capture_activity.py", new { mode, action }, cancellation, Array.Empty<string>(), 16384);
+        return Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(CaptureActivityService.ApplyActionJson(ResolveRepoRootOrThrow(), mode, action));
+        }, cancellation);
     }
 
     public static Task<JsonElement> RunMaintenanceCenterAsync(CancellationToken cancellation) =>
-        RunHelperAsync("maintenance_center.py", null, cancellation, Array.Empty<string>(), 16384);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(MaintenanceCenterService.GetSnapshotJson(ResolveRepoRootOrThrow()));
+        }, cancellation);
 
-    public static Task<JsonElement> RequestMaintenanceCancelAsync(CancellationToken cancellation) =>
-        RunHelperAsync("maintenance_center.py", new { cancel = true }, cancellation, Array.Empty<string>(), 16384);
+    public static async Task<JsonElement> RequestMaintenanceCancelAsync(CancellationToken cancellation)
+    {
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(MaintenanceCenterService.RequestCancelJson(ResolveRepoRootOrThrow()));
+        }, cancellation);
+        if (ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
-    public static Task<JsonElement> RunSearchCatalogAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
+    public static async Task<JsonElement> RunSearchCatalogAsync(CancellationToken cancellation)
+    {
+        if (ProbeTools == null)
+        {
+            string? repo = RepoLocator.FindRepositoryRoot();
+            if (repo != null)
+            {
+                lock (SearchCacheGate)
+                {
+                    if (_cachedSearchCatalog is { } hit && string.Equals(hit.Repo, repo, StringComparison.OrdinalIgnoreCase))
+                        return hit.Catalog.Clone();
+                }
+                JsonElement fetched = await RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
+                lock (SearchCacheGate)
+                    _cachedSearchCatalog = (repo, fetched.Clone());
+                return fetched;
+            }
+        }
+        return await RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
+    }
 
     static readonly Lazy<string> ResolvedPython = new(LocatePythonExe);
 

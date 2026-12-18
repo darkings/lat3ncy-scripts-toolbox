@@ -221,6 +221,49 @@ internal static class Program
                 string q = ProcessIdentity.QuoteCommandLineArg(@"C:\My Dir\");
                 Assert(q == "\"C:\\My Dir\\\\\"", $"Unexpected quoting: {q}");
             });
+
+            Run("MaintenanceCenterService snapshot, PascalCase normalization & cancel gating", () =>
+            {
+                string repo = Path.Combine(tempRoot, "maint-repo");
+                string stateDir = Path.Combine(repo, ".toolbox-state");
+                Directory.CreateDirectory(stateDir);
+                var idle = MaintenanceCenterService.GetState(repo);
+                Assert(idle.Stage == "idle" && !idle.Cancellable, "Missing file should be idle");
+                bool threw = false;
+                try { MaintenanceCenterService.RequestCancelJson(repo); } catch (InvalidOperationException ex) { threw = ex.Message == "stage_not_cancellable"; }
+                Assert(threw, "Idle cancel must throw stage_not_cancellable");
+
+                File.WriteAllText(Path.Combine(stateDir, "maintenance-progress.json"),
+                    "{\"Version\":1,\"Stage\":\"build\",\"Result\":\"running\",\"UpdatedUtc\":\"2026-12-18T00:00:00Z\",\"Failure\":\"build_failed\"}");
+                var running = MaintenanceCenterService.GetState(repo);
+                Assert(running.Stage == "build" && running.Cancellable && running.Failure == "build_failed", "Expected cancellable build state");
+                string cancelJson = MaintenanceCenterService.RequestCancelJson(repo);
+                Assert(cancelJson.Contains("\"cancelled_stage\":\"build\""), $"Unexpected cancel json: {cancelJson}");
+                Assert(File.Exists(Path.Combine(stateDir, "maintenance-cancel.flag")), "Cancel flag missing");
+            });
+
+            Run("CaptureActivityService receipt snapshot & recording state", () =>
+            {
+                string repo = Path.Combine(tempRoot, "cap-repo");
+                string stateDir = Path.Combine(repo, ".toolbox-state");
+                Directory.CreateDirectory(stateDir);
+                string img = Path.Combine(repo, "shot.png");
+                File.WriteAllBytes(img, [0x89, 0x50, 0x4E, 0x47]);
+                var now = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+                string tok = "0123456789abcdef0123456789abcdef";
+                File.WriteAllText(Path.Combine(stateDir, "capture-screenshot.json"),
+                    $"{{\"version\":1,\"id\":\"{tok}\",\"mode\":\"Screenshot\",\"deadlineUtc\":\"2026-12-18T10:05:00Z\"}}");
+                File.WriteAllText(Path.Combine(stateDir, "capture-result-screenshot.json"),
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        version = 1, id = tok, mode = "Screenshot", state = "completed", reason = "none",
+                        clipboard = "success", extra_copy = "off", updated_utc = "2026-12-18T09:59:55Z", file_path = img
+                    }));
+                string snap = CaptureActivityService.GetSnapshotJson(repo, now);
+                Assert(snap.Contains("\"state\":\"completed\"") && snap.Contains("\"has_file\":true"), $"Unexpected snap: {snap}");
+                Assert(!snap.Contains("shot.png"), "Snapshot must never leak file paths");
+                Assert(CaptureActivityService.GetRecordingState(repo, now) == "idle", "No record session should be idle");
+            });
         }
         finally
         {

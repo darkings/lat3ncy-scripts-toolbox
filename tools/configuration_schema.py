@@ -72,7 +72,7 @@ MODULES = {
     ]),
     'ocr': dict(title='截图识别', path='tools/raycast-scripts/ocr/config.toml',
         effect='保存后下次 OCR 生效。截图翻译固定使用本地 RapidOCR；模型文件需先安装，不自动下载。', fields=[
-        field('ocr', '独立 OCR 引擎', 'rapidocr', choices=['system', 'rapidocr']),
+        field('ocr', '独立 OCR 引擎', 'rapidocr', choices=['system', 'winrt', 'rapidocr']),
         field('model', '模型预设', 'default', help='对应下面的 default / mobile；也支持原文件已有的自定义预设名称。'),
         *[field(f'models.{preset}.{part}', f'{preset} 模型 · {part}', '', help='留空使用包内置模型；路径相对 OCR 目录。')
           for preset in ('default', 'mobile') for part in ('det', 'cls', 'rec')],

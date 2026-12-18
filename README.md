@@ -17,8 +17,8 @@
 在仓库目录打开 PowerShell：
 
 ```powershell
-# 首次使用：构建并发布 .NET 10 工具集（含 WinUI IME HUD）到 out\
-.\scripts\Build-Toolbox.ps1 -IncludeWinUi
+# 首次使用：构建、发布 .NET 10 工具集并一键部署 WinUI IME HUD
+.\scripts\Build-Toolbox.ps1 -DeployWinUi
 
 # 注册看护任务（toolbox-bg.exe，普通权限）并清理旧版 Theme-* 计划任务（需管理员终端）
 # 如需同时将电源策略守护进程隔离部署到 %ProgramFiles%，追加 -InstallElevatedPowerPolicy

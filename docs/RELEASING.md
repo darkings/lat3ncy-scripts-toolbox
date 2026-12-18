@@ -40,8 +40,8 @@ python tools/raycast-scripts/ocr/install-deps.py --check
 准备好所需环境后，在仓库根目录运行：
 
 ```powershell
-# 推荐：构建并发布 .NET 10 根目录方案（含 WinUI HUD）到 out\
-.\scripts\Build-Toolbox.ps1 -IncludeWinUi
+# 推荐：构建、发布 .NET 10 根目录方案并一键部署 WinUI HUD 到 out\
+.\scripts\Build-Toolbox.ps1 -DeployWinUi
 
 # 注册看护任务（toolbox-bg.exe，普通权限）并清理旧版 Theme-* 计划任务（需管理员终端）
 # 如需同时隔离部署 PowerPolicyHost.exe 到 %ProgramFiles%，追加 -InstallElevatedPowerPolicy

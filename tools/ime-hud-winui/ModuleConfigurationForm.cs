@@ -95,7 +95,7 @@ internal sealed class ModuleConfigurationForm
         {
             ("general.switch_type", "mode") => "切换深浅色模式", ("general.switch_type", "theme") => "切换主题文件",
             ("schedule.trigger_mode", "sun") => "跟随日出日落", ("schedule.trigger_mode", "fixed") => "指定时间",
-            ("ocr", "system") => "Windows 系统识别", ("ocr", "rapidocr") => "本地 RapidOCR",
+            ("ocr", "system") => "Windows 系统识别", ("ocr", "winrt") => "Windows WinRT 原生识别", ("ocr", "rapidocr") => "本地 RapidOCR",
             ("engine", "tencent") => "腾讯云", ("engine", "aliyun") => "阿里云", ("engine", "google_gtx") => "Google", ("engine", "mymemory") => "MyMemory",
             ("engine", "auto") => "本地优先，失败后在线回退", ("engine", "winrt") => "仅本地", ("engine", "edge") => "在线 Edge",
             ("source_language", "auto") => "自动识别", ("target_language", "auto") => "中英自动互译",

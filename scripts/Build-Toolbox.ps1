@@ -3,7 +3,8 @@
 param(
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
     [switch]$SkipTests,
-    [switch]$IncludeWinUi
+    [switch]$IncludeWinUi,
+    [switch]$DeployWinUi
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,10 +39,18 @@ foreach ($proj in @(
 & $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for PowerPolicyHost" }
 
-if ($IncludeWinUi) {
+if ($IncludeWinUi -or $DeployWinUi) {
     Write-Host "[3b/4] Publishing ImeHudWinUi..." -ForegroundColor Cyan
     & (Join-Path $repoRoot 'tools\ime-hud-winui\Build-ImeHud.ps1')
     if ($LASTEXITCODE -ne 0) { throw "ImeHudWinUi build failed" }
+}
+
+if ($DeployWinUi) {
+    Write-Host "[3c/4] Deploying ImeHudWinUi (test-out -> out) and restarting residents..." -ForegroundColor Cyan
+    $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $deployScript = Join-Path $repoRoot 'tools\startup\Deploy-Toolbox.ps1'
+    & $winPs -NoProfile -ExecutionPolicy Bypass -File $deployScript
+    if ($LASTEXITCODE -ne 0) { throw "Deploy-Toolbox.ps1 failed (exit $LASTEXITCODE)" }
 }
 
 Write-Host "[4/4] Running native self-tests..." -ForegroundColor Cyan

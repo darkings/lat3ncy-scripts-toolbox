@@ -496,6 +496,27 @@ internal static class Program
                 using var afterRestore = System.Text.Json.JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
                 Assert(afterRestore.RootElement.GetProperty("values").GetProperty("feature_FindMouse_enabled").GetBoolean(), "FindMouse must be restored to true");
             });
+
+            Run("TranslationHistoryService is opt-in, bounded, deduplicates & exports Markdown", () =>
+            {
+                string store = Path.Combine(tempRoot, "trans-hist.json");
+                Assert(!TranslationHistoryService.IsEnabled(store), "History must default to disabled");
+                Assert(!TranslationHistoryService.TryRecord("hello", "你好", store), "Disabled history must not record");
+
+                TranslationHistoryService.SetEnabled(true, store);
+                Assert(TranslationHistoryService.TryRecord("hello", "你好", store), "Enabled history should record");
+                Assert(TranslationHistoryService.TryRecord("hello", "你好", store), "Duplicate should succeed without adding second entry");
+                Assert(TranslationHistoryService.Load(store).Entries.Count == 1, "Consecutive duplicate should be deduplicated");
+
+                string exportDir = Path.Combine(tempRoot, "md-export");
+                string mdPath = TranslationHistoryService.ExportMarkdownFile("hello", "你好", exportDir);
+                Assert(File.Exists(mdPath), "Exported markdown file must exist");
+                string md = File.ReadAllText(mdPath);
+                Assert(md.Contains("## 原文") && md.Contains("hello") && md.Contains("## 译文") && md.Contains("你好"), "Markdown content mismatch");
+
+                TranslationHistoryService.Clear(store);
+                Assert(TranslationHistoryService.Load(store).Entries.Count == 0, "Clear must empty history entries");
+            });
         }
         finally
         {

@@ -106,6 +106,8 @@ internal sealed class TranslationPanelHost : IDisposable
         _content.WorkflowActionRequested += (_, action) => NotifyAction(action);
         _content.MenuStateChanged += (_, open) => Volatile.Write(ref _menuOpen, open ? 1 : 0);
         _content.DragRequested += (_, _) => BeginCaptionDrag();
+        _content.ExportRequested += (_, _) => ExportCurrentMarkdown();
+        _content.HistoryEntrySelected += (_, pair) => LoadHistoryPair(pair.Source, pair.Result);
         _xamlSource.Content = _content.Root;
         ResizeIsland();
 
@@ -259,10 +261,41 @@ internal sealed class TranslationPanelHost : IDisposable
         TranslationResult.Result result = TranslationResult.Resolve(resultSource, payload);
         _result = result;
         _content.SetResult(result);
+        if (_source.Ok && result.Ok)
+        {
+            try { Lat3ncyToolbox.Core.Translate.TranslationHistoryService.TryRecord(_source.Text, result.Text); }
+            catch { }
+        }
         HudLog.Line("translation-result source=" + result.SourceToken
             + " ok=" + result.Ok
             + " chars=" + result.CharCount
             + " requested=" + (resultSource ?? ""));
+    }
+
+    void ExportCurrentMarkdown()
+    {
+        if (!_source.Ok || !_result.Ok) return;
+        try
+        {
+            string filePath = Lat3ncyToolbox.Core.Translate.TranslationHistoryService.ExportMarkdownFile(_source.Text, _result.Text);
+            Lat3ncyToolbox.Core.SystemInfra.ShellExplorerService.RevealInExplorer(filePath);
+            Lat3ncyToolbox.Core.SystemInfra.ToastService.Show("已导出翻译对照", Path.GetFileName(filePath));
+            HudLog.Line("translation-export ok=True");
+        }
+        catch (Exception ex)
+        {
+            Lat3ncyToolbox.Core.SystemInfra.ToastService.Show("导出翻译失败", ex.GetType().Name);
+            HudLog.Line("translation-export ok=False err=" + ex.GetType().Name);
+        }
+    }
+
+    void LoadHistoryPair(string sourceText, string resultText)
+    {
+        _source = TranslationSource.FromExplicit(sourceText);
+        _result = TranslationResult.FromExplicit(resultText);
+        _content.SetSource(_source, keepResult: true);
+        _content.SetResult(_result);
+        HudLog.Line("translation-history-loaded chars=" + _result.CharCount);
     }
 
     void Copy(string requestedTarget)

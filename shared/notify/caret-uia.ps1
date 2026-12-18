@@ -52,27 +52,81 @@ try {
 # UIA_ValuePatternValuePropertyId is 30045.
 $VALUE_PROPERTY = 30045
 
+function Get-UsableRects($range) {
+  try {
+    $rects = $range.GetBoundingRectangles()
+    if (-not $rects -or $rects.Count -eq 0) { return @() }
+    $out = @()
+    foreach ($r in $rects) { if ($r -and -not $r.IsEmpty -and $r.Height -gt 0) { $out += $r } }
+    return $out
+  } catch { return @() }
+}
+
+function Get-RangeCaretRect($range) {
+  if (-not $range) { return $null }
+  $rects = Get-UsableRects $range
+  if ($rects.Count -gt 0) {
+    $best = $rects[$rects.Count - 1]
+    return [pscustomobject]@{
+      X = [int]$best.Left
+      Y = [int]($best.Top + $best.Height)
+      H = [int]$best.Height
+      Source = 'text-caret'
+    }
+  }
+  # Degenerate (0-width) ranges in Windows Terminal / some editors return empty rects.
+  # Expand by 1 character forward, backward, or enclosing to locate the exact cursor cell.
+  try {
+    $fwd = $range.Clone()
+    if ($fwd.MoveEndpointByUnit([System.Windows.Automation.TextPatternRangeEndpoint]::End, [System.Windows.Automation.Text.TextUnit]::Character, 1) -ne 0) {
+      $rFwd = Get-UsableRects $fwd
+      if ($rFwd.Count -gt 0) {
+        $b = $rFwd[0]
+        return [pscustomobject]@{ X = [int]$b.Left; Y = [int]($b.Top + $b.Height); H = [int]$b.Height; Source = 'text-caret' }
+      }
+    }
+  } catch { }
+  try {
+    $bwd = $range.Clone()
+    if ($bwd.MoveEndpointByUnit([System.Windows.Automation.TextPatternRangeEndpoint]::Start, [System.Windows.Automation.Text.TextUnit]::Character, -1) -ne 0) {
+      $rBwd = Get-UsableRects $bwd
+      if ($rBwd.Count -gt 0) {
+        $b = $rBwd[$rBwd.Count - 1]
+        return [pscustomobject]@{ X = [int]($b.Left + $b.Width); Y = [int]($b.Top + $b.Height); H = [int]$b.Height; Source = 'text-caret' }
+      }
+    }
+  } catch { }
+  try {
+    $exp = $range.Clone()
+    $exp.ExpandToEnclosingUnit([System.Windows.Automation.Text.TextUnit]::Character)
+    $rExp = Get-UsableRects $exp
+    if ($rExp.Count -gt 0) {
+      $b = $rExp[0]
+      return [pscustomobject]@{ X = [int]$b.Left; Y = [int]($b.Top + $b.Height); H = [int]$b.Height; Source = 'text-caret' }
+    }
+  } catch { }
+  return $null
+}
+
 function Get-TextCaret($element) {
-  # 1) TextPattern selection (Chromium exposes the collapsed caret here).
+  # 1) TextPattern2 GetCaretRange (via reflection when supported) then TextPattern GetSelection.
   try {
     $obj = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$obj)) {
       $pattern = [System.Windows.Automation.TextPattern]$obj
+      try {
+        $m = $pattern.GetType().GetMethod('GetCaretRange', [Type[]]@([bool].MakeByRefType()))
+        if ($m) {
+          $callArgs = [object[]]@($false)
+          $caretRange = $m.Invoke($pattern, $callArgs)
+          $fromP2 = Get-RangeCaretRect $caretRange
+          if ($fromP2) { return $fromP2 }
+        }
+      } catch { }
       $ranges = $pattern.GetSelection()
       if ($ranges -and $ranges.Count -gt 0) {
-        $rects = $ranges[0].GetBoundingRectangles()
-        if ($rects -and $rects.Count -gt 0) {
-          $best = $null
-          foreach ($r in $rects) { if ($r.Height -gt 0) { $best = $r } }
-          if ($best) {
-            return [pscustomobject]@{
-              X = [int]$best.Left
-              Y = [int]($best.Top + $best.Height)
-              H = [int]$best.Height
-              Source = 'text-caret'
-            }
-          }
-        }
+        $fromSel = Get-RangeCaretRect $ranges[0]
+        if ($fromSel) { return $fromSel }
       }
     }
   } catch { }

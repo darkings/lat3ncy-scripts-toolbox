@@ -737,7 +737,7 @@ namespace Lat3ncyToolbox
                 if (ranges == null || ranges.Length == 0 || ranges[0] == null)
                     return EmptyRect();
 
-                return LastUsableRect(ranges[0].GetBoundingRectangles());
+                return ExtractCaretRect(ranges[0]);
             }
             catch (Exception)
             {
@@ -768,12 +768,74 @@ namespace Lat3ncyToolbox
                 TextPatternRange range = rangeObject as TextPatternRange;
                 if (range == null)
                     return EmptyRect();
-                return LastUsableRect(range.GetBoundingRectangles());
+                return ExtractCaretRect(range);
             }
             catch (Exception)
             {
                 return EmptyRect();
             }
+        }
+
+        /// <summary>
+        /// Windows Terminal 等控件对折叠光标的 GetBoundingRectangles 可能返回空数组；
+        /// 依次向前/向后扩 1 字符或 ExpandToEnclosingUnit(Character) 取真实字符格边缘。
+        /// </summary>
+        private static Rect ExtractCaretRect(TextPatternRange range)
+        {
+            if (range == null)
+                return EmptyRect();
+            try
+            {
+                Rect direct = LastUsableRect(range.GetBoundingRectangles());
+                if (!double.IsNaN(direct.Left))
+                    return direct;
+            }
+            catch (Exception) { }
+            try
+            {
+                TextPatternRange fwd = range.Clone();
+                if (fwd.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, 1) != 0)
+                {
+                    Rect r = FirstUsableRect(fwd.GetBoundingRectangles());
+                    if (!double.IsNaN(r.Left))
+                        return new Rect(r.Left, r.Top, 0, r.Height);
+                }
+            }
+            catch (Exception) { }
+            try
+            {
+                TextPatternRange bwd = range.Clone();
+                if (bwd.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -1) != 0)
+                {
+                    Rect r = LastUsableRect(bwd.GetBoundingRectangles());
+                    if (!double.IsNaN(r.Left))
+                        return new Rect(r.Left + r.Width, r.Top, 0, r.Height);
+                }
+            }
+            catch (Exception) { }
+            try
+            {
+                TextPatternRange exp = range.Clone();
+                exp.ExpandToEnclosingUnit(TextUnit.Character);
+                Rect r = FirstUsableRect(exp.GetBoundingRectangles());
+                if (!double.IsNaN(r.Left))
+                    return new Rect(r.Left, r.Top, 0, r.Height);
+            }
+            catch (Exception) { }
+            return EmptyRect();
+        }
+
+        private static Rect FirstUsableRect(Rect[] rectangles)
+        {
+            if (rectangles == null || rectangles.Length == 0)
+                return EmptyRect();
+            for (int i = 0; i < rectangles.Length; i++)
+            {
+                Rect rect = rectangles[i];
+                if (!rect.IsEmpty && rect.Height > 0)
+                    return rect;
+            }
+            return EmptyRect();
         }
 
         /// <summary>

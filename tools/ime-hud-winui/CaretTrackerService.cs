@@ -74,20 +74,24 @@ internal sealed class CaretTrackerService : IDisposable
             }
         }
 
-        // 2. Direct Win32 GetGUIThreadInfo caret.
-        if (TryWin32Caret(targetRoot, out x, out y, out height))
+        // 2. Direct Win32 GetGUIThreadInfo caret (returns caret bottom-left in screen pixels).
+        if (TryWin32Caret(targetHwnd, out x, out y, out height)
+            || (targetRoot != targetHwnd && TryWin32Caret(targetRoot, out x, out y, out height)))
         {
             source = "win32-caret";
             Record(targetRoot, x, y, height, source);
             return true;
         }
 
-        // 3. Direct MSAA OBJID_CARET (works in many Chromium/Electron/custom controls without UIA tree walk).
-        if (TryMsaaCaret(targetRoot, out x, out y, out height))
+        // 3. Direct MSAA OBJID_CARET on focused child HWND, Chromium render host, and root.
+        foreach (IntPtr candidate in EnumerateMsaaCandidates(targetHwnd, targetRoot))
         {
-            source = "text-caret";
-            Record(targetRoot, x, y, height, source);
-            return true;
+            if (TryMsaaCaret(candidate, out x, out y, out height))
+            {
+                source = "text-caret";
+                Record(targetRoot, x, y, height, source);
+                return true;
+            }
         }
 
         return false;
@@ -140,7 +144,7 @@ internal sealed class CaretTrackerService : IDisposable
         int h = gui.rcCaret.Bottom - gui.rcCaret.Top;
         if (h <= 0 || h > 200 || w > 64) return false;
 
-        var pt = new Native.POINT { X = gui.rcCaret.Left, Y = gui.rcCaret.Top };
+        var pt = new Native.POINT { X = gui.rcCaret.Left, Y = gui.rcCaret.Bottom };
         if (!ClientToScreen(gui.hwndCaret, ref pt))
             return false;
 
@@ -148,6 +152,35 @@ internal sealed class CaretTrackerService : IDisposable
         y = pt.Y;
         height = h;
         return true;
+    }
+
+    private static IEnumerable<IntPtr> EnumerateMsaaCandidates(IntPtr targetHwnd, IntPtr targetRoot)
+    {
+        var seen = new HashSet<IntPtr>();
+        if (targetHwnd != IntPtr.Zero && seen.Add(targetHwnd))
+            yield return targetHwnd;
+
+        uint tid = Native.GetWindowThreadProcessId(targetHwnd != IntPtr.Zero ? targetHwnd : targetRoot, out _);
+        if (tid != 0)
+        {
+            var gui = new Native.GUITHREADINFO { cbSize = Marshal.SizeOf<Native.GUITHREADINFO>() };
+            if (Native.GetGUIThreadInfo(tid, ref gui))
+            {
+                if (gui.hwndCaret != IntPtr.Zero && seen.Add(gui.hwndCaret))
+                    yield return gui.hwndCaret;
+                if (gui.hwndFocus != IntPtr.Zero && seen.Add(gui.hwndFocus))
+                    yield return gui.hwndFocus;
+            }
+        }
+
+        if (targetRoot != IntPtr.Zero)
+        {
+            IntPtr renderHost = FindWindowExW(targetRoot, IntPtr.Zero, "Chrome_RenderWidgetHostHWND", null);
+            if (renderHost != IntPtr.Zero && seen.Add(renderHost))
+                yield return renderHost;
+            if (seen.Add(targetRoot))
+                yield return targetRoot;
+        }
     }
 
     private static bool TryMsaaCaret(IntPtr hwnd, out int x, out int y, out int height)
@@ -163,7 +196,7 @@ internal sealed class CaretTrackerService : IDisposable
             if (h <= 0 || h > 200 || width > 64) return false;
             if (left == 0 && top == 0) return false;
             x = left;
-            y = top;
+            y = top + h;
             height = h;
             return true;
         }
@@ -232,6 +265,9 @@ internal sealed class CaretTrackerService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hwnd, out Native.RECT lpRect);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowExW(IntPtr hWndParent, IntPtr hWndChildAfter, string? lpszClass, string? lpszWindow);
 
     [DllImport("oleacc.dll")]
     private static extern int AccessibleObjectFromWindow(

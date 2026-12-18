@@ -1,0 +1,276 @@
+using System.Text;
+using System.Text.Json;
+using Lat3ncyToolbox.Core.Audio;
+using Lat3ncyToolbox.Core.Capture;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ocr;
+using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.SystemInfra;
+using Lat3ncyToolbox.Core.Theme;
+using Lat3ncyToolbox.Core.Translate;
+
+namespace Lat3ncyToolbox.Cli;
+
+/// <summary>
+/// Unified .NET 10 CLI replacing scattered PowerShell scripts for audio, theme, capture,
+/// toast, clipboard image save, translate, native WinRT OCR, credentials, and watchdog.
+/// </summary>
+internal static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        Console.InputEncoding = Encoding.UTF8;
+
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            PrintUsage();
+            return 0;
+        }
+
+        string repo = GetOption(args, "--repo") ?? RepoLocator.FindRepositoryRoot() ?? Environment.CurrentDirectory;
+        string command = args[0].ToLowerInvariant();
+        string[] sub = args.Skip(1).ToArray();
+
+        try
+        {
+            return command switch
+            {
+                "audio" => HandleAudio(repo, sub),
+                "theme" => await HandleThemeAsync(repo, sub),
+                "capture" => await HandleCaptureAsync(repo, sub),
+                "toast" => HandleToast(sub),
+                "clipboard-save-image" => await HandleClipboardSaveImageAsync(sub),
+                "translate" => await HandleTranslateAsync(repo, sub),
+                "ocr-winrt" => await HandleOcrWinRtAsync(sub),
+                "credentials" => HandleCredentials(sub),
+                "watchdog" => new WatchdogService(repo).RunWatchdogCycle(),
+                "start" => new WatchdogService(repo).StartAhk() ? 0 : 1,
+                "status" => HandleStatus(repo),
+                "reveal" => sub.Length > 0 && ShellExplorerService.RevealInExplorer(sub[0]) ? 0 : 1,
+                "open" => sub.Length > 0 && ShellExplorerService.OpenWithShell(sub[0]) ? 0 : 1,
+                _ => UnknownCommand(command)
+            };
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR|{ex.GetType().Name}|{ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int HandleAudio(string repo, string[] args)
+    {
+        var svc = new AudioSwitcherService(repo);
+        if (args.Contains("--list"))
+        {
+            foreach (var d in svc.ListDevices(1, out _))
+                Console.WriteLine($"{(d.IsDefault ? "*" : " ")}|{d.Name}|{d.Id}");
+            return 0;
+        }
+        if (args.Contains("--get"))
+        {
+            var cur = svc.ListDevices(1, out _).FirstOrDefault(d => d.IsDefault);
+            Console.WriteLine(cur != null ? $"CURRENT|{cur.Name}" : "NO_DEFAULT");
+            return 0;
+        }
+        if (args.Contains("--ensure-headset"))
+        {
+            var r = svc.EnsureHeadset();
+            Console.WriteLine($"{r.Code}|{r.Detail}");
+            return r.Code is "SWITCHED" or "ALREADY" ? 0 : 1;
+        }
+
+        var toggle = svc.Toggle();
+        Console.WriteLine($"{toggle.Code}|{toggle.Detail}");
+        return toggle.Code is "SWITCHED" or "ONLY_ONE" ? 0 : 1;
+    }
+
+    private static async Task<int> HandleThemeAsync(string repo, string[] args)
+    {
+        var engine = new ThemeSchedulerEngine(repo);
+        string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "apply";
+        bool force = args.Contains("--force");
+
+        switch (sub)
+        {
+            case "light":
+            {
+                var r = await engine.ApplyModeAsync(ThemeMode.Light, force);
+                Console.WriteLine(JsonSerializer.Serialize(r));
+                return r.Applied ? 0 : 1;
+            }
+            case "dark":
+            {
+                var r = await engine.ApplyModeAsync(ThemeMode.Dark, force);
+                Console.WriteLine(JsonSerializer.Serialize(r));
+                return r.Applied ? 0 : 1;
+            }
+            case "apply":
+            {
+                var r = await engine.ReconcileCurrentAsync(force);
+                Console.WriteLine(JsonSerializer.Serialize(r));
+                return r.Applied ? 0 : 1;
+            }
+            case "cursors":
+            {
+                bool ok = await engine.ApplyCursorsForCurrentModeAsync();
+                Console.WriteLine(ok ? "OK|cursors" : "SKIP|cursors");
+                return ok ? 0 : 1;
+            }
+            case "next-wallpaper":
+            {
+                var r = await engine.NextWallpaperAsync();
+                if (r.Ok)
+                {
+                    string file = Path.GetFileName(r.WallpaperPath ?? "");
+                    if (!r.LockScreenSynced)
+                        ToastService.Show("壁纸已切换（锁屏同步失败）", $"{file}: {r.Error}");
+                    Console.WriteLine($"OK|{r.WallpaperPath}|lock={r.LockScreenSynced}");
+                    return 0;
+                }
+                ToastService.Show("切换壁纸失败", r.Error ?? "unknown");
+                Console.WriteLine($"ERROR|{r.Error}");
+                return 1;
+            }
+            case "status":
+            {
+                var (today, tomorrow) = await engine.ComputeSchedulePairAsync(DateTimeOffset.Now);
+                var desired = SunScheduleCalculator.GetDesiredMode(DateTimeOffset.Now, today);
+                var next = SunScheduleCalculator.GetNextTransitionUtc(DateTimeOffset.Now, today, tomorrow);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    enabled = engine.IsEnabled(),
+                    desired = desired.ToString(),
+                    source = today.Source,
+                    sunrise = today.SunriseLocal.ToString("HH:mm"),
+                    sunset = today.SunsetLocal.ToString("HH:mm"),
+                    nextTransitionUtc = next.ToString("O")
+                }));
+                return 0;
+            }
+            default:
+                return UnknownCommand("theme " + sub);
+        }
+    }
+
+    private static async Task<int> HandleCaptureAsync(string repo, string[] args)
+    {
+        var svc = new CaptureService(repo);
+        string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "watch";
+        string modeArg = GetOption(args, "--mode") ?? "screenshot";
+        var mode = modeArg.Equals("record", StringComparison.OrdinalIgnoreCase) ? CaptureMode.Record : CaptureMode.Screenshot;
+
+        if (sub == "watch")
+        {
+            string? dir = GetOption(args, "--dir");
+            var outcome = await svc.WatchAndProcessAsync(mode, dir);
+            Console.WriteLine(JsonSerializer.Serialize(outcome));
+            return outcome.State is "completed" or "partial" or "processing_disabled" or "stopped" ? 0 : 1;
+        }
+        return UnknownCommand("capture " + sub);
+    }
+
+    private static int HandleToast(string[] args)
+    {
+        string title = GetOption(args, "--title") ?? (args.Length > 0 ? args[0] : "Toolbox");
+        string message = GetOption(args, "--message") ?? (args.Length > 1 ? args[1] : "");
+        bool sound = args.Contains("--sound");
+        return ToastService.Show(title, message, silent: !sound) ? 0 : 1;
+    }
+
+    private static async Task<int> HandleClipboardSaveImageAsync(string[] args)
+    {
+        string? outPath = GetOption(args, "--out") ?? (args.Length > 0 ? args[0] : null);
+        if (string.IsNullOrWhiteSpace(outPath)) return 2;
+        bool saved = await ClipboardImageService.SaveImageAsync(outPath);
+        Console.WriteLine(saved ? $"OK|{outPath}" : "NO_IMAGE");
+        return saved ? 0 : 1;
+    }
+
+    private static async Task<int> HandleTranslateAsync(string repo, string[] args)
+    {
+        var engine = new TranslationEngine(repo);
+        string? text = GetOption(args, "--text");
+        string? inputFile = GetOption(args, "--input-file");
+        if (string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(inputFile) && File.Exists(inputFile))
+            text = AtomicFile.ReadTextBounded(inputFile, 256 * 1024);
+        if (string.IsNullOrEmpty(text) && Console.IsInputRedirected)
+            text = await Console.In.ReadToEndAsync();
+
+        string? src = GetOption(args, "--source");
+        string? tgt = GetOption(args, "--target");
+        var outcome = await engine.TranslateAsync(text ?? "", src, tgt);
+        Console.WriteLine(JsonSerializer.Serialize(outcome));
+        return outcome.Ok ? 0 : 1;
+    }
+
+    private static async Task<int> HandleOcrWinRtAsync(string[] args)
+    {
+        string? file = GetOption(args, "--image") ?? (args.Length > 0 ? args[0] : null);
+        if (string.IsNullOrWhiteSpace(file)) return 2;
+        string? lang = GetOption(args, "--lang");
+        string text = await WindowsNativeOcrService.RecognizeImageFileAsync(file, lang);
+        Console.WriteLine(text);
+        return 0;
+    }
+
+    private static int HandleCredentials(string[] args)
+    {
+        if (args.Length == 0) return 2;
+        string action = args[0].ToLowerInvariant();
+        if (action == "list")
+        {
+            var keys = CredentialStore.LoadAll().Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", keys }));
+            return 0;
+        }
+        if (action == "set" && args.Length >= 2)
+        {
+            string key = args[1];
+            string value = Console.In.ReadToEnd().Trim();
+            CredentialStore.SetSecret(key, value);
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", key }));
+            return 0;
+        }
+        if (action == "clear" && args.Length >= 2)
+        {
+            CredentialStore.SetSecret(args[1], "");
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", key = args[1] }));
+            return 0;
+        }
+        return 2;
+    }
+
+    private static int HandleStatus(string repo)
+    {
+        var wd = new WatchdogService(repo);
+        var pp = wd.CheckPowerPolicyHeartbeat();
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            repo,
+            ahk = wd.IsAhkRunning() ? "running" : "not-running",
+            deployLease = wd.IsDeployLeaseHeld(),
+            powerPolicy = pp
+        }));
+        return 0;
+    }
+
+    private static string? GetOption(string[] args, string flag)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+            if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase)) return args[i + 1];
+        return null;
+    }
+
+    private static int UnknownCommand(string cmd)
+    {
+        Console.Error.WriteLine($"Unknown command: {cmd}");
+        return 2;
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ocr-winrt|credentials|watchdog|start|status|reveal|open> [options]");
+    }
+}

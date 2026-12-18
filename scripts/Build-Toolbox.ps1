@@ -1,0 +1,53 @@
+# Build-Toolbox.ps1 - Unified .NET 10 build, test, and publish script for Toolbox.sln
+# Publishes toolbox-cli.exe, toolbox-bg.exe, CursorSizeHost.exe, and PowerPolicyHost.exe to .\out\
+param(
+    [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
+    [switch]$SkipTests,
+    [switch]$IncludeWinUi
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$outDir = Join-Path $repoRoot 'out'
+$powerOutDir = Join-Path $outDir 'power-policy'
+$dotnet = (Get-Command dotnet -ErrorAction Stop).Source
+
+Write-Host "[1/4] Building Toolbox.sln ($Configuration)..." -ForegroundColor Cyan
+& $dotnet build (Join-Path $repoRoot 'Toolbox.sln') -c $Configuration
+if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)" }
+
+if (-not $SkipTests) {
+    Write-Host "[2/4] Running Toolbox.Core.Tests..." -ForegroundColor Cyan
+    & $dotnet run --project (Join-Path $repoRoot 'tests\Toolbox.Core.Tests\Toolbox.Core.Tests.csproj') -c $Configuration --no-build
+    if ($LASTEXITCODE -ne 0) { throw "Toolbox.Core.Tests failed (exit $LASTEXITCODE)" }
+}
+
+Write-Host "[3/4] Publishing .NET 10 native tools to $outDir..." -ForegroundColor Cyan
+New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+New-Item -ItemType Directory -Path $powerOutDir -Force | Out-Null
+
+foreach ($proj in @(
+    'src\ToolboxCli\ToolboxCli.csproj',
+    'src\ToolboxBg\ToolboxBg.csproj',
+    'src\CursorSizeHost\CursorSizeHost.csproj'
+)) {
+    & $dotnet publish (Join-Path $repoRoot $proj) -c $Configuration -o $outDir --no-self-contained
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $proj" }
+}
+
+& $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for PowerPolicyHost" }
+
+if ($IncludeWinUi) {
+    Write-Host "[3b/4] Publishing ImeHudWinUi..." -ForegroundColor Cyan
+    & (Join-Path $repoRoot 'tools\ime-hud-winui\Build-ImeHud.ps1')
+    if ($LASTEXITCODE -ne 0) { throw "ImeHudWinUi build failed" }
+}
+
+Write-Host "[4/4] Running native self-tests..." -ForegroundColor Cyan
+& (Join-Path $outDir 'CursorSizeHost.exe') --self-test
+if ($LASTEXITCODE -ne 0) { throw "CursorSizeHost --self-test failed" }
+& (Join-Path $powerOutDir 'PowerPolicyHost.exe') --self-test
+if ($LASTEXITCODE -ne 0) { throw "PowerPolicyHost --self-test failed" }
+
+Write-Host "Build and verification succeeded: $outDir" -ForegroundColor Green

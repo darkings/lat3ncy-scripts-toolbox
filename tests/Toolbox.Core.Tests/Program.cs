@@ -1,0 +1,250 @@
+using System.Text;
+using System.Text.Json;
+using Lat3ncyToolbox.Core.Audio;
+using Lat3ncyToolbox.Core.Capture;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.SystemInfra;
+using Lat3ncyToolbox.Core.Theme;
+using Lat3ncyToolbox.Core.Translate;
+using Lat3ncyToolbox.CursorSizeHost;
+
+namespace Lat3ncyToolbox.Core.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+    private static int _failed;
+
+    public static async Task<int> Main()
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        string tempBase = RepoLocator.FindRepositoryRoot() is { } repo
+            ? Path.Combine(repo, ".tmp")
+            : Path.GetTempPath();
+        string tempRoot = Path.Combine(tempBase, $"lat3ncy-dotnet-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            Run("RepoLocator canonicalization & hash stability", () =>
+            {
+                string h1 = RepoLocator.ComputeRepoHashHex(@"C:\Projects\My Tools\");
+                string h2 = RepoLocator.ComputeRepoHashHex(@"c:\projects\my tools");
+                Assert(h1 == h2 && h1.Length == 16, $"Hash mismatch: {h1} vs {h2}");
+            });
+
+            Run("AtomicFile write/read bounded & size limit", () =>
+            {
+                string f = Path.Combine(tempRoot, "atomic.txt");
+                AtomicFile.WriteTextAtomic(f, "你好 Toolbox");
+                Assert(AtomicFile.ReadTextBounded(f) == "你好 Toolbox", "Content mismatch");
+                bool threw = false;
+                try { AtomicFile.ReadBytesBounded(f, 4); } catch (InvalidDataException) { threw = true; }
+                Assert(threw, "Expected InvalidDataException for oversized file");
+            });
+
+            Run("TomlDocumentStore preserves comments, BOM, and literal paths", () =>
+            {
+                string sample = "# header\r\n[caffeine]\r\ncoffee_dir = \"%LOCALAPPDATA%\\coffee\" # inline note\r\n[wake]\r\ndisable_devices = true\r\nkeep = [\"*键盘*\", \"*Mouse*\"]\r\n";
+                byte[] utf8Bom = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(sample)];
+                var doc = TomlDocumentStore.Parse(utf8Bom, literalBackslashStrings: true);
+                Assert(doc.GetString("caffeine.coffee_dir") == @"%LOCALAPPDATA%\coffee", "literal path failed");
+                Assert(doc.GetBool("wake.disable_devices"), "bool failed");
+                Assert(doc.GetStringArray("wake.keep").Length == 2, "array failed");
+
+                byte[] updated = TomlDocumentStore.RenderUpdates(utf8Bom, new Dictionary<string, object>
+                {
+                    ["wake.disable_devices"] = false,
+                    ["wake.disable_timers"] = true
+                }, literalBackslashStrings: true);
+
+                Assert(updated[0] == 0xEF && updated[1] == 0xBB && updated[2] == 0xBF, "BOM lost");
+                string text = Encoding.UTF8.GetString(updated, 3, updated.Length - 3);
+                Assert(text.Contains("# inline note"), "Inline comment lost");
+                var doc2 = TomlDocumentStore.Parse(updated, literalBackslashStrings: true);
+                Assert(!doc2.GetBool("wake.disable_devices") && doc2.GetBool("wake.disable_timers"), "Updated values mismatch");
+            });
+
+            Run("ControlsStore canonicalizes `&` whitespace & forwards unknown keys", () =>
+            {
+                Assert(ControlsStore.CanonicalizeBinding("~CapsLock&s") == "~CapsLock & s", "Caps & spacing");
+                Assert(ControlsStore.CanonicalizeBinding("  ~CapsLock   &   Escape ") == "~CapsLock & Esc", "Escape alias");
+                bool invalid = false;
+                try { ControlsStore.CanonicalizeBinding("~CapsLock & ^s"); } catch (ArgumentException) { invalid = true; }
+                Assert(invalid, "Should reject modifier after CapsLock &");
+
+                string fakeRepo = Path.Combine(tempRoot, "repo-controls");
+                Directory.CreateDirectory(fakeRepo);
+                AtomicFile.WriteTextAtomic(ControlsStore.GetControlsPath(fakeRepo),
+                    "{\"version\":1,\"module_audio_enabled\":false,\"future_unknown_key\":true}");
+                Assert(!ControlsStore.IsModuleEnabled(fakeRepo, "audio"), "Audio should be disabled");
+                Assert(ControlsStore.IsModuleEnabled(fakeRepo, "theme"), "Missing module key should default true");
+            });
+
+            Run("CredentialStore DPAPI encrypt/decrypt roundtrip", () =>
+            {
+                string vault = Path.Combine(tempRoot, "creds.dpapi");
+                CredentialStore.SetSecret("tencent.secret_key", "s3cr3t-value-测试", vault);
+                byte[] cipher = File.ReadAllBytes(vault);
+                Assert(!Encoding.UTF8.GetString(cipher).Contains("s3cr3t-value"), "Ciphertext leaked plaintext!");
+                string? restored = CredentialStore.ResolveSecret("tencent.secret_key", null, vault);
+                Assert(restored == "s3cr3t-value-测试", $"Restored mismatch: {restored}");
+            });
+
+            Run("SunScheduleCalculator offline NOAA math (Shanghai)", () =>
+            {
+                var tz = TimeZoneInfo.CreateCustomTimeZone("CST", TimeSpan.FromHours(8), "CST", "CST");
+                var res = SunScheduleCalculator.ComputeNoaaLocal(new DateOnly(2026, 6, 21), 31.2304, 121.4737, tz);
+                Assert(res != null, "NOAA returned null");
+                Assert(res!.Value.Sunrise.Hour is >= 4 and <= 5, $"Unexpected summer sunrise: {res.Value.Sunrise}");
+                Assert(res.Value.Sunset.Hour is >= 18 and <= 19, $"Unexpected summer sunset: {res.Value.Sunset}");
+            });
+
+            Run("CursorSchemeService preserves UTF-16LE BOM, UTF-8 BOM, and ANSI .theme encodings", () =>
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                var roles = new Dictionary<string, string> { ["Arrow"] = @"C:\Cursors\arrow.cur" };
+
+                foreach (var (name, enc, withBom) in new (string, Encoding, bool)[]
+                {
+                    ("utf16", new UnicodeEncoding(false, true), true),
+                    ("utf8bom", new UTF8Encoding(true), true),
+                    ("ansi", Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage), false)
+                })
+                {
+                    string file = Path.Combine(tempRoot, $"{name}.theme");
+                    string content = "[Theme]\r\nDisplayName=中文主题\r\n[Control Panel\\Cursors]\r\nArrow=old.cur\r\nDefaultValue=Old\r\n";
+                    byte[] pre = withBom ? enc.GetPreamble() : [];
+                    byte[] body = enc.GetBytes(content);
+                    File.WriteAllBytes(file, [.. pre, .. body]);
+
+                    Assert(CursorSchemeService.SyncThemeFileCursors(file, roles, "Cursor Concept 3 Light"), $"{name} sync failed");
+                    byte[] after = File.ReadAllBytes(file);
+                    var (detEnc, detPre) = CursorSchemeService.DetectThemeEncoding(after);
+                    Assert(detPre == pre.Length, $"{name} preamble changed");
+                    string decoded = detEnc.GetString(after, detPre, after.Length - detPre);
+                    Assert(decoded.Contains("DisplayName=中文主题") && decoded.Contains(@"Arrow=C:\Cursors\arrow.cur"), $"{name} corrupted text");
+                }
+            });
+
+            Run("CaptureService template sanitization & atomic unique extra copy", () =>
+            {
+                string rendered = CaptureService.RenderDestinationName("{mode}-{name}-bad:name*", CaptureMode.Screenshot, @"C:\src\shot.png");
+                Assert(rendered.EndsWith(".png") && !rendered.Contains(':') && !rendered.Contains('*'), $"Unsafe filename: {rendered}");
+
+                string src = Path.Combine(tempRoot, "shot.png");
+                File.WriteAllText(src, "png-bytes");
+                string dstDir = Path.Combine(tempRoot, "extra");
+                string p1 = CaptureService.CopyToExtraDirectoryAtomic(src, dstDir, "fixed", CaptureMode.Screenshot);
+                string p2 = CaptureService.CopyToExtraDirectoryAtomic(src, dstDir, "fixed", CaptureMode.Screenshot);
+                Assert(p1 != p2 && File.Exists(p1) && File.Exists(p2), "Unique collision naming failed");
+            });
+
+            await RunAsync("TranslationEngine direction, identity & disabled gate", async () =>
+            {
+                string fakeRepo = Path.Combine(tempRoot, "repo-tr");
+                Directory.CreateDirectory(fakeRepo);
+                var engine = new TranslationEngine(fakeRepo);
+
+                var (s1, t1) = TranslationEngine.ResolveDirection("你好世界", "auto", "auto");
+                Assert(s1 == "zh" && t1 == "en", $"zh->en failed: {s1}->{t1}");
+
+                var (s2, t2) = TranslationEngine.ResolveDirection("Hello World", "auto", "auto");
+                Assert(s2 == "en" && t2 == "zh", $"en->zh failed: {s2}->{t2}");
+
+                var sameLang = await engine.TranslateAsync("Hello World", "en", "en");
+                Assert(sameLang.Ok && sameLang.Engine == "identity" && sameLang.Text == "Hello World", "Same-lang identity failed");
+
+                var digits = await engine.TranslateAsync("12345-67890");
+                Assert(digits.Ok && digits.Engine == "identity", "Digits identity failed");
+            });
+
+            Run("WatchdogService heartbeat freshness & PID reuse detection", () =>
+            {
+                string fakeRepo = Path.Combine(tempRoot, "repo-wd");
+                Directory.CreateDirectory(fakeRepo);
+                var wd = new WatchdogService(fakeRepo);
+                string hb = Path.Combine(tempRoot, "pp-status.json");
+
+                long myFt = ProcessIdentity.GetCurrentProcessCreationFileTime();
+                AtomicFile.WriteTextAtomic(hb, JsonSerializer.Serialize(new
+                {
+                    version = 2,
+                    pid = Environment.ProcessId,
+                    creationFileTimeUtc = myFt,
+                    updatedUtc = DateTimeOffset.UtcNow.ToString("O")
+                }));
+                Assert(wd.CheckPowerPolicyHeartbeat(hb).State == "running", "Fresh own PID heartbeat should be running");
+
+                AtomicFile.WriteTextAtomic(hb, JsonSerializer.Serialize(new
+                {
+                    version = 2,
+                    pid = Environment.ProcessId,
+                    creationFileTimeUtc = myFt + 12345,
+                    updatedUtc = DateTimeOffset.UtcNow.ToString("O")
+                }));
+                Assert(wd.CheckPowerPolicyHeartbeat(hb).Detail == "pid_reused", "Wrong FILETIME must detect PID reuse");
+            });
+
+            Run("AudioSwitcherService keyword & exclusion matching", () =>
+            {
+                var devices = new[]
+                {
+                    new AudioDeviceInfo("1", "耳机 (Jie's AirPods Hands-Free AG Audio)", false, 1),
+                    new AudioDeviceInfo("2", "耳机 (Jie's AirPods 立体声)", false, 1),
+                    new AudioDeviceInfo("3", "G27Q2 (NVIDIA High Definition Audio)", true, 1)
+                };
+                var hit = AudioSwitcherService.FindMatch(devices, ["AirPods"], ["Hands-Free"]);
+                Assert(hit?.Id == "2", $"Expected stereo AirPods, got {hit?.Name}");
+            });
+
+            Run("ShakeDetector triggers on real shake & rejects linear flick", () =>
+            {
+                var d = new ShakeDetector();
+                bool linearTriggered = false;
+                for (int i = 0; i < 20; i++)
+                    if (d.ObserveDelta(25, 2, i * 16L, false, false)) linearTriggered = true;
+                Assert(!linearTriggered, "Linear move should not trigger");
+
+                d.Reset();
+                bool shakeTriggered = false;
+                for (int i = 0; i < 24; i++)
+                {
+                    double dx = (i % 4 < 2) ? 45.0 : -45.0;
+                    if (d.ObserveDelta(dx, 2.0, 1000 + i * 18L, false, false)) { shakeTriggered = true; break; }
+                }
+                Assert(shakeTriggered, "Real shake must trigger");
+            });
+
+            Run("ProcessIdentity.QuoteCommandLineArg handles trailing backslash & quotes", () =>
+            {
+                string q = ProcessIdentity.QuoteCommandLineArg(@"C:\My Dir\");
+                Assert(q == "\"C:\\My Dir\\\\\"", $"Unexpected quoting: {q}");
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+
+        Console.WriteLine($"Toolbox.Core.Tests summary: {_passed} PASSED, {_failed} FAILED");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void Run(string name, Action body)
+    {
+        try { body(); _passed++; Console.WriteLine($"PASS: {name}"); }
+        catch (Exception ex) { _failed++; Console.WriteLine($"FAIL: {name} -> {ex.Message}"); }
+    }
+
+    private static async Task RunAsync(string name, Func<Task> body)
+    {
+        try { await body(); _passed++; Console.WriteLine($"PASS: {name}"); }
+        catch (Exception ex) { _failed++; Console.WriteLine($"FAIL: {name} -> {ex.Message}"); }
+    }
+
+    private static void Assert(bool cond, string message)
+    {
+        if (!cond) throw new Exception(message);
+    }
+}

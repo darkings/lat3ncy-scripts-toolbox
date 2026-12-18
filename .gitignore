@@ -63,7 +63,12 @@ __pycache__/
 /tools/rgb/build/
 /tools/rgb/dist/
 
-# WinUI IME HUD：源码入库；bin/obj/out 与调试符号忽略。
+# WinUI IME HUD & root .NET 10 solution build artifacts
+/out/
+/src/**/bin/
+/src/**/obj/
+/tests/**/bin/
+/tests/**/obj/
 /tools/ime-hud-winui/bin/
 /tools/ime-hud-winui/obj/
 /tools/ime-hud-winui/out/

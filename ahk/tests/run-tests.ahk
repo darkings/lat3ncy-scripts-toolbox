@@ -1662,234 +1662,42 @@ AssertContains(thinkpadBacklightSource, "GetLastInputInfo", "uses GetLastInputIn
 AssertContains(thinkpadBacklightSource, "GetCursorPos", "uses GetCursorPos to filter pure mouse movement")
 AssertEqual(false, ThinkPadBacklight.IsActive, "test mode does not start backlight timer")
 findMouseSource := FileRead(A_ScriptDir "\..\features\find-mouse.ahk", "UTF-8")
-AssertContains(findMouseSource, "GetCursorPos", "shake-to-find polls cursor position")
 AssertContains(findMouseSource, "SetTimer(this.StartCallback, -1)", "shake-to-find starts after the script is idle")
-AssertContains(findMouseSource, "RequestEnlarge", "shake-to-find defers sizing out of the poll")
-AssertContains(findMouseSource, "cursor-size.cs", "shake-to-find delegates sizing to a DPI-aware helper")
+AssertContains(findMouseSource, "cursor-size.cs", "shake-to-find delegates shake detection and sizing to the DPI-aware C# helper")
 AssertContains(findMouseSource, "cursor-size.ps1", "shake-to-find documents the retired PowerShell helper")
 AssertContains(findMouseSource, "ProcessNoWindow.Run", "shake-to-find launches the helper without a console")
 AssertContains(findMouseSource, "WSAStartup", "shake-to-find initializes Winsock before connecting")
 AssertNotContains(findMouseSource, "DllCall(`"SetSystemCursor`"", "shake-to-find does not resize cursors from the DPI-unaware host")
 AssertNotContains(findMouseSource, "RegWrite", "shake-to-find does not persist cursor settings")
-AssertContains(findMouseSource, "LegMaxMs", "shake-to-find limits how long one leg may take")
-AssertContains(findMouseSource, "IdleResetMs", "shake-to-find drops stale travel after a pause")
-AssertContains(findMouseSource, "MaxSpanPx", "shake-to-find caps the arena of one streak")
-AssertContains(findMouseSource, "GetAsyncKeyState", "shake-to-find suppresses detection while a mouse button is held")
-AssertContains(findMouseSource, "static IsMouseButtonDown", "shake-to-find checks button state outside the sample loop")
-AssertContains(findMouseSource, "MinStreakSpeedPxPerMs", "shake-to-find rejects slow aim corrections over the whole gesture")
-AssertContains(findMouseSource, "MinSpanPx", "shake-to-find rejects small-amplitude jitter")
-AssertContains(findMouseSource, "MaxStreakMs", "shake-to-find bounds the whole gesture duration")
-AssertContains(findMouseSource, "WriteTriggerTrace", "shake-to-find records each trigger geometry")
-AssertContains(findMouseSource, "LastButtonUpTick", "shake-to-find notes when the last click ended")
+AssertNotContains(findMouseSource, "DllCall(`"GetCursorPos`"", "shake-to-find no longer polls GetCursorPos in AHK")
 AssertContains(findMouseSource, "ApplySocketTimeout", "shake-to-find bounds helper socket waits")
 AssertContains(findMouseSource, "ReapOrphanSizer", "shake-to-find reclaims an orphaned helper")
 AssertContains(findMouseSource, "GetCurrentProcessId", "shake-to-find hands its pid to the helper")
 AssertContains(findMouseSource, "EnsureParentMutex", "shake-to-find owns a parent liveness mutex")
 AssertContains(findMouseSource, "CreateMutexW", "shake-to-find creates the mutex as its owner")
+AssertContains(findMouseSource, "StageSizerExe", "shake-to-find stages the helper outside low-integrity repo folders")
+AssertContains(findMouseSource, "LOCALAPPDATA", "shake-to-find stages the helper under LOCALAPPDATA")
 cursorSizeSource := FileRead(A_ScriptDir "\..\features\find-mouse\cursor-size.cs", "UTF-8")
+AssertContains(cursorSizeSource, "RegisterRawInputDevices", "cursor helper uses WM_INPUT raw mouse input")
+AssertContains(cursorSizeSource, "RIDEV_INPUTSINK", "cursor helper receives raw input in background")
+AssertContains(cursorSizeSource, "GetRawInputData", "cursor helper reads relative mouse deltas from raw input")
+AssertContains(cursorSizeSource, "HID_USAGE_DIGITIZER_TOUCHPAD", "cursor helper registers Precision Touchpad HID input for multitouch suppression")
+AssertContains(cursorSizeSource, "MinFoldRatio", "cursor helper uses KDE-style fold ratio shake detection")
+AssertContains(cursorSizeSource, "ComputeTurningAngle", "cursor helper uses resampled turning angle detection")
+AssertContains(cursorSizeSource, "StartScaleAnimation", "cursor helper animates cursor size transitions smoothly")
+AssertContains(cursorSizeSource, "GetAsyncKeyState", "cursor helper suppresses detection while a mouse button is held")
+AssertContains(cursorSizeSource, "32513", "cursor helper also enlarges IBeam during shake")
+AssertContains(cursorSizeSource, "CopyIcon", "cursor helper caches loaded cursors and copies handles")
 AssertContains(cursorSizeSource, "GetProcessById", "cursor helper watches its parent process")
 AssertContains(cursorSizeSource, "StartTime", "cursor helper detects a recycled parent pid")
-AssertContains(cursorSizeSource, "SPI_SETCURSORS", "cursor helper reloads the scheme when a restore fails")
+AssertContains(cursorSizeSource, "SPI_SETCURSORS", "cursor helper restores the cursor scheme cleanly via SPI_SETCURSORS")
 AssertContains(cursorSizeSource, "ReceiveTimeout", "cursor helper survives a dead client")
 AssertContains(cursorSizeSource, "OpenMutex", "cursor helper watches the parent mutex")
-AssertEqual(3, FindMouse.ReverseCount, "shake-to-find needs three reversals")
-AssertEqual(40, FindMouse.MinDistance, "shake-to-find needs a real leg length")
-AssertEqual(320, FindMouse.LegMaxMs, "shake-to-find requires a fast leg")
-AssertEqual(500, FindMouse.IdleResetMs, "shake-to-find treats a pause as the end of a gesture")
-AssertEqual(400, FindMouse.MaxIntervalMs, "shake-to-find allows a natural shake cadence")
-AssertEqual(600, FindMouse.MaxSpanPx, "shake-to-find rejects cross-screen travel")
-AssertEqual(100, FindMouse.MinSpanPx, "shake-to-find requires a real shake amplitude")
-AssertEqual(8, FindMouse.AxisMinPx, "shake-to-find classifies the axis from the whole leg")
-AssertEqual(0.75, FindMouse.MaxNetRatio, "shake-to-find tolerates drifting toward the target")
-AssertEqual(0.5, FindMouse.MinStreakSpeedPxPerMs, "shake-to-find requires the whole gesture to be fast")
-AssertEqual(1000, FindMouse.MaxStreakMs, "shake-to-find must finish the shake quickly")
-AssertEqual(false, FindMouse.Hook != 0, "test mode does not install the mouse hook")
-savedFindMouse := {
-    enabled: FindMouse.Enabled,
-    hasAnchor: FindMouse.HasAnchor,
-    lastX: FindMouse.LastX,
-    lastY: FindMouse.LastY,
-    lastMoveTick: FindMouse.LastMoveTick,
-    legAxis: FindMouse.LegAxis,
-    legSign: FindMouse.LegSign,
-    legStartX: FindMouse.LegStartX,
-    legStartY: FindMouse.LegStartY,
-    legStartTick: FindMouse.LegStartTick,
-    legTravel: FindMouse.LegTravel,
-    legPeakX: FindMouse.LegPeakX,
-    legPeakY: FindMouse.LegPeakY,
-    streak: FindMouse.ReverseStreak,
-    lastReverseTick: FindMouse.LastReverseTick,
-    streakStartX: FindMouse.StreakStartX,
-    streakStartY: FindMouse.StreakStartY,
-    streakTravel: FindMouse.StreakTravel,
-    streakMinX: FindMouse.StreakMinX,
-    streakMinY: FindMouse.StreakMinY,
-    streakMaxX: FindMouse.StreakMaxX,
-    streakMaxY: FindMouse.StreakMaxY
-}
-try {
-    FindMouse.Enabled := false
-
-    ; 真摇动：带垂直漂移的水平甩动，两个来回必须触发。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 1000), "shake starts a fresh sample")
-    AssertEqual(false, FindMouse.Observe(110, 5, 1040), "first leg opens with a diagonal drift")
-    AssertEqual(false, FindMouse.Observe(0, 9, 1080), "the first reversal counts")
-    AssertEqual(false, FindMouse.Observe(110, 13, 1120), "the second leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 17, 1160), "the second reversal counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "two reversals are still below the threshold")
-    AssertEqual(false, FindMouse.Observe(110, 21, 1200), "the third leg opens")
-    AssertEqual(true, FindMouse.Observe(0, 25, 1240), "a deliberate two-cycle shake enlarges the pointer")
-    AssertEqual(0, FindMouse.ReverseStreak, "the trigger resets the streak for the next gesture")
-
-    ; 随意一晃：先移到 400px 外，再在旁边抖两下。净位移远大于总行程，不能触发。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 2000), "travel sample starts clean")
-    AssertEqual(false, FindMouse.Observe(300, 0, 2040), "a cross-window move opens a long leg")
-    AssertEqual(false, FindMouse.Observe(276, 0, 2080), "the first correction counts")
-    AssertEqual(false, FindMouse.Observe(380, 0, 2120), "the second correction leg opens")
-    AssertEqual(false, FindMouse.Observe(356, 0, 2160), "the second correction counts")
-    AssertEqual(false, FindMouse.Observe(460, 0, 2200), "the third correction leg opens")
-    AssertEqual(false, FindMouse.Observe(436, 0, 2240), "a move plus jitter must not enlarge")
-    AssertEqual(0, FindMouse.ReverseStreak, "the net-displacement guard clears the streak")
-
-    ; 慢速来回是日常瞄准修正，不是甩动。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 3000), "slow sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 3050), "slow leg opens")
-    AssertEqual(false, FindMouse.Observe(-10, 0, 3700), "a slow leg does not reverse")
-    AssertEqual(0, FindMouse.ReverseStreak, "a slow leg leaves the streak empty")
-
-    ; 幅度不够的抖动不算。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 4000), "nudge sample starts clean")
-    AssertEqual(false, FindMouse.Observe(10, 0, 4050), "a 10px leg is too short")
-    AssertEqual(false, FindMouse.Observe(0, 0, 4100), "a 10px return is too short")
-    AssertEqual(0, FindMouse.ReverseStreak, "short nudges never build a streak")
-
-    ; 中途停顿会清掉已攒的连击。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 5000), "pause sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 5040), "a first fast leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 5700), "a pause drops the accumulated travel")
-    AssertEqual(0, FindMouse.ReverseStreak, "stale travel cannot build a streak")
-
-    ; 跨屏平移不是找指针。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 6000), "wide sample starts clean")
-    AssertEqual(false, FindMouse.Observe(300, 0, 6040), "a long sweep opens a leg")
-    AssertEqual(false, FindMouse.Observe(0, 0, 6080), "a sweep back reverses once")
-    AssertEqual(false, FindMouse.Observe(700, 0, 6120), "cross-screen travel abandons the streak")
-    AssertEqual(0, FindMouse.ReverseStreak, "a streak cannot span the whole desktop")
-
-    ; 竖直甩动同样有效：轴不是写死的。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 7000), "vertical sample starts clean")
-    AssertEqual(false, FindMouse.Observe(6, 120, 7040), "vertical leg opens")
-    AssertEqual(false, FindMouse.Observe(12, -6, 7080), "vertical reversal one")
-    AssertEqual(false, FindMouse.Observe(18, 120, 7120), "vertical leg two opens")
-    AssertEqual(false, FindMouse.Observe(24, -6, 7160), "vertical reversal two")
-    AssertEqual(false, FindMouse.Observe(30, 120, 7200), "vertical leg three opens")
-    AssertEqual(true, FindMouse.Observe(36, -6, 7240), "a vertical shake also triggers")
-
-    ; 直线快摇：峰值在两次采样之间被跳过，回程首点已离峰值 20px，
-    ; 60px 腿的回摆按峰值算只剩 60+20，按 0.6 折算 30px 门槛仍可满足。
-    ; 峰值补偿缺失时（按足额 30px 判），这里只回摆 30px 起步会被吞掉一次反向。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 8000), "fast straight sample starts clean")
-    AssertEqual(false, FindMouse.Observe(110, 0, 8032), "a fast leg opens without the far peak being sampled")
-    AssertEqual(false, FindMouse.Observe(10, 2, 8064), "the return leg counts despite the skipped peak")
-    AssertEqual(1, FindMouse.ReverseStreak, "peak overshoot does not swallow the first reversal")
-    AssertEqual(false, FindMouse.Observe(120, 0, 8096), "the second leg opens")
-    AssertEqual(false, FindMouse.Observe(20, 2, 8128), "the second reversal counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "two reversals survive fast straight shaking")
-    AssertEqual(false, FindMouse.Observe(130, 0, 8160), "the third leg opens")
-    AssertEqual(true, FindMouse.Observe(30, 2, 8192), "a fast straight shake triggers")
-
-    ; 小幅度快速抖动（手抖/触摸板漂移/犹豫微调）：三次反向都能凑够，
-    ; 但峰峰值只有 40px，必须被幅度下限拦下——这是"正常使用中变大"的回归用例。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 13000), "small jitter sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 13032), "a small fast leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 13064), "small jitter reversal one counts")
-    AssertEqual(false, FindMouse.Observe(40, 0, 13096), "small jitter leg two opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 13128), "small jitter reversal two counts")
-    AssertEqual(false, FindMouse.Observe(40, 0, 13160), "small jitter leg three opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 13192), "small fast jitter must not enlarge")
-    AssertEqual(0, FindMouse.ReverseStreak, "the amplitude floor clears the small jitter streak")
-
-    ; 摇动前正常移动过 550px，不该把包围盒预算吃光。旧实现里边界从上次采样
-    ; 起算，0..620 直接超窗清空连击；现在只量本次摇动的 400..620。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 9000), "pre-travel sample starts clean")
-    AssertEqual(false, FindMouse.Observe(300, 0, 9040), "ordinary move toward the target")
-    AssertEqual(false, FindMouse.Observe(550, 0, 9080), "the move ends where the shake begins")
-    AssertEqual(false, FindMouse.Observe(520, 0, 9120), "the shake opens at the target")
-    AssertEqual(false, FindMouse.Observe(450, 0, 9160), "the shake swings past the target")
-    AssertEqual(false, FindMouse.Observe(400, 0, 9200), "the shake reaches its left end")
-    AssertEqual(false, FindMouse.Observe(430, 0, 9240), "first reversal after a long pre-move")
-    AssertEqual(false, FindMouse.Observe(500, 0, 9280), "the swing returns right")
-    AssertEqual(false, FindMouse.Observe(560, 0, 9320), "the swing keeps going right")
-    AssertEqual(false, FindMouse.Observe(620, 0, 9360), "the shake reaches its right end")
-    AssertEqual(true, FindMouse.Observe(590, 0, 9400), "a shake after ordinary travel still enlarges")
-
-    ; 同样的 40px 幅度，慢慢来回（窗口均速 200 px/s < 500 px/s）：每次反向
-    ; 都能攒上（折返减速不再连坐），但整窗速度闸门在触发评估时拦下。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 11000), "hesitant sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 11100), "a hesitant forward leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 11250), "a slow reversal still counts")
-    AssertEqual(1, FindMouse.ReverseStreak, "the window gate has not fired yet")
-    AssertEqual(false, FindMouse.Observe(40, 0, 11400), "the hesitant leg two opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 11550), "the hesitant reversal two counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "two slow reversals build a streak")
-    AssertEqual(false, FindMouse.Observe(40, 0, 11700), "the hesitant leg three opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 11850), "a slow gesture must not enlarge")
-    AssertEqual(0, FindMouse.ReverseStreak, "the window speed gate clears the slow streak")
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 12000), "fast small shake starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 12040), "a fast forward leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 12080), "a fast return counts as a reversal")
-    AssertEqual(1, FindMouse.ReverseStreak, "a fast 40px leg still counts")
-
-    ; 真摇动里折返点必然减速：一条慢折返腿（150px 走了 320ms）不能把整个
-    ; 连击清零——速度判据必须按整个手势窗口算，不按单腿算。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 14000), "turn-decel sample starts clean")
-    AssertEqual(false, FindMouse.Observe(150, 0, 14040), "a fast outbound leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 14360), "a slow turn-around leg completes")
-    AssertEqual(1, FindMouse.ReverseStreak, "a slow turn-around leg still counts as a reversal")
-    AssertEqual(false, FindMouse.Observe(150, 0, 14400), "the swing back is fast")
-    AssertEqual(false, FindMouse.Observe(0, 0, 14440), "the second reversal counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "the streak survives a decelerated turn")
-    AssertEqual(false, FindMouse.Observe(60, 0, 14480), "the third leg opens")
-    AssertEqual(true, FindMouse.Observe(0, 0, 14520), "a shake with one slow turn still triggers")
-} finally {
-    FindMouse.Enabled := savedFindMouse.enabled
-    FindMouse.HasAnchor := savedFindMouse.hasAnchor
-    FindMouse.LastX := savedFindMouse.lastX
-    FindMouse.LastY := savedFindMouse.lastY
-    FindMouse.LastMoveTick := savedFindMouse.lastMoveTick
-    FindMouse.LegAxis := savedFindMouse.legAxis
-    FindMouse.LegSign := savedFindMouse.legSign
-    FindMouse.LegStartX := savedFindMouse.legStartX
-    FindMouse.LegStartY := savedFindMouse.legStartY
-    FindMouse.LegStartTick := savedFindMouse.legStartTick
-    FindMouse.LegTravel := savedFindMouse.legTravel
-    FindMouse.LegPeakX := savedFindMouse.legPeakX
-    FindMouse.LegPeakY := savedFindMouse.legPeakY
-    FindMouse.ReverseStreak := savedFindMouse.streak
-    FindMouse.LastReverseTick := savedFindMouse.lastReverseTick
-    FindMouse.StreakStartX := savedFindMouse.streakStartX
-    FindMouse.StreakStartY := savedFindMouse.streakStartY
-    FindMouse.StreakTravel := savedFindMouse.streakTravel
-    FindMouse.StreakMinX := savedFindMouse.streakMinX
-    FindMouse.StreakMinY := savedFindMouse.streakMinY
-    FindMouse.StreakMaxX := savedFindMouse.streakMaxX
-    FindMouse.StreakMaxY := savedFindMouse.streakMaxY
-FindMouse.StreakMaxY := savedFindMouse.streakMaxY
-FindMouse.LastMoveTick := savedFindMouse.lastMoveTick
+AssertContains(cursorSizeSource, "--self-test", "cursor helper exposes an offline ShakeDetector self-test")
+AssertEqual(false, FindMouse.Hook != 0, "test mode does not launch the mouse helper")
+if FileExist(FindMouse.SizerExe()) {
+    selfTestExit := ProcessNoWindow.RunWait(Format('"{1}" --self-test', FindMouse.SizerExe()), "", 10000)
+    AssertEqual(0, selfTestExit, "C# ShakeDetector self-test passes")
 }
 AssertContains(dotfilesSource, "FileSetAttrib `"+H`"", "dotfiles hide by setting Hidden")
 AssertContains(dotfilesSource, "FileSetAttrib `"-H`"", "dotfiles restore by clearing Hidden")

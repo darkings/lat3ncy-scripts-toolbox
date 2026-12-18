@@ -1,26 +1,25 @@
-﻿# lat3ncy-scripts-toolbox / tools/power-policy/config.toml
+# lat3ncy-scripts-toolbox / tools/power-policy/config.toml
 #
-# 改这里的值之后，需要重新运行 Install-PowerPolicy.ps1 才会生效：
-# 安装脚本会把解析后的数值烘焙进计划任务参数，运行期不再读本文件。
+# 修改后重新启动 PowerPolicy 任务；常驻进程在启动时读取本文件。
 # 单位统一为「秒」，0 表示「永不」。
 #
 # 说明：本工具用自带的极简 TOML 读取（只支持 [section] 与 key = 标量），
 #       字符串里的反斜杠按字面处理，不做转义解释。
 
 [general]
-# 常驻循环的检查间隔（秒）。Caffeine 手开手关，5 秒足够。
-interval_seconds = 5
-# 计划任务名前缀。会注册 "<task_name>" 与 "<task_name>-OnLidEvent" 两个任务。
+# 每秒检查 Caffeine；仅在电源设置偏离时写入，不重复激活计划。
+interval_seconds = 1
+# 单个常驻任务；盖子/供电通知在进程内订阅。
 task_name = "PowerPolicy"
 
 [power]
-# 空闲多久后睡眠（STANDBYIDLE）
+# Caffeine 关闭时的空闲睡眠基线；开启时 DC 临时改为 0。
 #   插电 0    = 永不
 #   电池 1800 = 30 分钟
 ac_standby_seconds = 0
 dc_standby_seconds = 1800
 
-# 睡满多久后转 S4 休眠（HIBERNATEIDLE）
+# Caffeine 关闭时的休眠基线；开启时 DC 临时改为 0。
 #   插电 0    = 永不（开盖瞬亮，不必等固件 POST）
 #   电池 3600 = 60 分钟
 ac_hibernate_seconds = 0
@@ -30,13 +29,25 @@ dc_hibernate_seconds = 3600
 ac_video_idle_seconds = 600
 dc_video_idle_seconds = 600
 
-# Lenovo 会把这个值写进 HIBERNATEIDLE(AC)（实测对应它的 HibernateIdleOvertime 字段）。
-# 必须保持 0：否则 Lenovo 会在每次合盖/唤醒时把 AC 改回该值，
-# 而本工具在 S0 期间被挂起、无法纠正，插电合盖就会照样休眠。
-# （DC 不受它影响：IsAutonomic=0 后 Lenovo 不再写 DC）
+# 旧配置兼容项，v2 不再写 Lenovo 注册表或启用服务。
 lenovo_ac_hibernate_minutes = 0
 
 [caffeine]
 # Raycast Coffee 扩展的状态目录。
 # 判定方式：该目录下存在 state.json，且其中的 pid 进程仍存活。
 coffee_dir = "%LOCALAPPDATA%\coffee"
+
+[wake]
+# 是否禁用电源计划的唤醒定时器（AC/DC）；与设备唤醒开关独立。
+# 保持原有默认 true。首次变更前保存原值，卸载按电源计划恢复。
+disable_timers = true
+# 是否允许本工具禁用设备的唤醒能力（powercfg /devicedisablewake）。
+# true（默认）= 维持原来的“防误唤醒”行为，但只禁用到非 HID 的唤醒源（WoL 网卡/BT 音频等）。
+# false       = 完全不动设备。
+# 注意：powercfg /devicedisablewake 是持久设置，旧版卸载不恢复；现在禁用前会把
+# 设备名存档到 %LOCALAPPDATA%\lat3ncy-toolbox\wake-disabled-devices.json，卸载时按档恢复。
+disable_devices = true
+# disable_devices = true 时，命中这些关键字（like 模式）的设备保留唤醒能力。
+# 留空 = 使用内置豁免（*键盘* *Keyboard* *鼠标* *Mouse* *HID*），保证键盘鼠标永远能唤醒。
+# 需要自定义时用分号分隔，例如：keep = "键盘;Keyboard;鼠标;Mouse"
+keep = ""

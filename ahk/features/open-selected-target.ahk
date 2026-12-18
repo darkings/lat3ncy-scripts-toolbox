@@ -43,8 +43,12 @@ class OpenSelectedTarget {
     }
 
     static Classify(value) {
-        if RegExMatch(value, "i)^https?://")
+        if (value = "" || RegExMatch(value, "[\r\n]"))
+            return "invalid"
+        if RegExMatch(value, "i)^https?://\S+$")
             return "url"
+        if RegExMatch(value, "[*?]")
+            return "invalid"
 
         attributes := FileExist(value)
         if !attributes

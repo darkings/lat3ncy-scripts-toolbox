@@ -10,9 +10,11 @@
 # @raycast.icon 🧠
 
 # OCR 引擎切换：ocr/config.toml 的顶层 "ocr" 字段
-#   "system"   （默认）Win+Shift+T 系统文本操作（Windows 11 23H2+），
+#   "system"   Win+Shift+T 系统文本操作（Windows 11 23H2+），
 #               框选识别复制全部由系统完成，本脚本不弹通知
-#   "rapidocr" 旧方案：先打开截图框，再 pythonw + RapidOCR（--no-screenshot），
+#   "winrt"    零依赖 Windows.Media.Ocr（通过 out\toolbox-cli.exe ocr-winrt），
+#               无需 Python venv 或 ONNX 模型
+#   "rapidocr" （默认）先打开截图框，再 pythonw + RapidOCR（--no-screenshot），
 #               识别后弹系统 Toast。框选不再被 ONNX 冷启动挡住。
 
 $ErrorActionPreference = 'Stop'
@@ -25,7 +27,7 @@ if(-not(Test-ToolboxModuleEnabled -Module ocr -RepoRoot (Split-Path (Split-Path 
 
 trap {
   $cmdName = if ($MyInvocation.MyCommand.Name) { $MyInvocation.MyCommand.Name } else { "Raycast 脚本" }
-  Show-SystemToast -Title "× $cmdName 执行失败" -Message $_.Exception.Message | Out-Null
+  Show-ToolboxFailureToast -Title "× $cmdName 执行失败" -Message $_.Exception.Message | Out-Null
   # 已通过系统 Toast 统一提示，避免再触发 Raycast 自带的错误气泡
   exit 0
 }
@@ -91,7 +93,7 @@ if ($mode -eq 'rapidocr')
   $ocrScript = Join-Path $PSScriptRoot 'ocr\ocr.py'
   if (-not (Test-Path -LiteralPath $ocrScript -PathType Leaf))
   {
-    Show-SystemToast -Title '× OCR 失败' -Message 'OCR 脚本不存在' | Out-Null
+    Show-ToolboxFailureToast -Title '× OCR 失败' -Message 'OCR 脚本不存在' | Out-Null
     exit 0
   }
 
@@ -134,7 +136,7 @@ if ($mode -eq 'rapidocr')
   }
   if (-not $pythonExe)
   {
-    Show-SystemToast -Title '× OCR 失败' -Message '未找到 Python 运行环境' | Out-Null
+    Show-ToolboxFailureToast -Title '× OCR 失败' -Message '未找到 Python 运行环境' | Out-Null
     exit 0
   }
 
@@ -164,10 +166,65 @@ if ($mode -eq 'rapidocr')
   $resultFile = Join-Path $env:TEMP (
     'lat3ncy-ocr-result-{0}.txt' -f [guid]::NewGuid().ToString('N')
   )
+  $notifyMode = Get-ToolboxRaycastNotifyMode
+
+  # 优先复用按需常驻的本地 OCR 守护进程（免去 WMI + Python + ONNX 模型冷启动，~5ms 交付）。
+  $daemonHit = $false
+  $daemonState = Join-Path $env:LOCALAPPDATA 'lat3ncy-toolbox\ocr-daemon.json'
+  if (Test-Path -LiteralPath $daemonState -PathType Leaf)
+  {
+    $client = $null
+    try
+    {
+      $info = Get-Content -LiteralPath $daemonState -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($info -and $info.port -and $info.token)
+      {
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $connectTask = $client.ConnectAsync('127.0.0.1', [int]$info.port)
+        if ($connectTask.Wait(80) -and $client.Connected)
+        {
+          $client.ReceiveTimeout = 250
+          $client.SendTimeout = 250
+          $stream = $client.GetStream()
+          $payload = (@{
+            token = [string]$info.token
+            action = 'ocr_clipboard'
+            result_file = $resultFile
+            notify_mode = $notifyMode
+          } | ConvertTo-Json -Compress) + "`n"
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+          $stream.Write($bytes, 0, $bytes.Length)
+          $stream.Flush()
+          $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
+          $replyLine = $reader.ReadLine()
+          if ($replyLine)
+          {
+            $reply = $replyLine | ConvertFrom-Json
+            if ($reply -and $reply.ok -and $reply.accepted)
+            {
+              $daemonHit = $true
+              Write-OcrDebug ('daemon hit port={0} mode={1}' -f $info.port, $notifyMode)
+            }
+          }
+        }
+      }
+    } catch {
+      Write-OcrDebug ('daemon miss: {0}' -f $_.Exception.Message)
+    } finally {
+      if ($client) { try { $client.Close() } catch {} }
+    }
+  }
+
+  if ($daemonHit)
+  {
+    Write-OcrDebug 'ps1 exit (daemon)'
+    exit 0
+  }
+
   Write-OcrDebug ('ps1 mode=rapidocr user={0} python={1} result={2}' -f $env:USERNAME, $pythonExe, $resultFile)
 
   $prefixLine = if ($hostPrefix.Count) { ($hostPrefix -join ' ') + ' ' } else { '' }
-  $cmdLine = '"{0}" {1}"{2}" --no-screenshot --result-file "{3}" --notify-on-done' -f $pythonExe, $prefixLine, $ocrScript, $resultFile
+  $cmdLine = '"{0}" {1}"{2}" --daemon-run --no-screenshot --result-file "{3}" --notify-mode {4}' -f $pythonExe, $prefixLine, $ocrScript, $resultFile, $notifyMode
   $spawned = $false
   try
   {
@@ -184,18 +241,77 @@ if ($mode -eq 'rapidocr')
     try
     {
       $started = Start-Process -FilePath $pythonExe `
-        -ArgumentList ($hostPrefix + @(('"{0}"' -f $ocrScript), '--no-screenshot', '--result-file', ('"{0}"' -f $resultFile), '--notify-on-done')) `
+        -ArgumentList ($hostPrefix + @(('"{0}"' -f $ocrScript), '--daemon-run', '--no-screenshot', '--result-file', ('"{0}"' -f $resultFile), '--notify-mode', $notifyMode)) `
         -PassThru
       Write-OcrDebug ('fallback start-process pid={0}' -f $started.Id)
     } catch
     {
       Write-OcrDebug ('fallback threw: {0}' -f $_.Exception.Message)
-      Show-SystemToast -Title '× OCR 失败' -Message ('无法启动 OCR 进程：' + $_.Exception.Message) | Out-Null
+      Show-ToolboxFailureToast -Title '× OCR 失败' -Message ('无法启动 OCR 进程：' + $_.Exception.Message) | Out-Null
     }
   }
 
   Write-OcrDebug 'ps1 exit'
   exit 0
+} elseif ($mode -eq 'winrt')
+{
+  # ================= WinRT 原生 OCR 分支（零 Python / ONNX 依赖） =================
+  $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+  $cliExe = Join-Path $repoRoot 'out\toolbox-cli.exe'
+  if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf))
+  {
+    Show-ToolboxFailureToast -Title '× OCR 失败' -Message '未找到 out\toolbox-cli.exe，请先运行 Build-Toolbox.ps1' | Out-Null
+    exit 0
+  }
+  Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public static class WinRtOcrClipSeq {
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
+}
+"@
+  $baseline = [WinRtOcrClipSeq]::GetClipboardSequenceNumber()
+  if (-not (Invoke-ScreenClip)) { Invoke-WinShiftS }
+
+  $tmpPng = Join-Path ([IO.Path]::GetTempPath()) ("lat3ncy-ocr-winrt-{0}.png" -f [guid]::NewGuid().ToString('N'))
+  try
+  {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $saved = $false
+    while ([DateTime]::UtcNow -lt $deadline)
+    {
+      Start-Sleep -Milliseconds 120
+      $seq = [WinRtOcrClipSeq]::GetClipboardSequenceNumber()
+      if ($seq -eq $baseline) { continue }
+      $baseline = $seq
+      $null = & $cliExe clipboard-save-image --out $tmpPng
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmpPng -PathType Leaf))
+      {
+        $saved = $true
+        break
+      }
+    }
+    if (-not $saved) { exit 0 }
+
+    $text = (& $cliExe ocr-winrt --image $tmpPng | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0)
+    {
+      Show-ToolboxFailureToast -Title '× OCR 失败' -Message 'WinRT 识别失败，请确认已安装系统 OCR 语言包' | Out-Null
+      exit 0
+    }
+    if (-not $text)
+    {
+      Show-ToolboxFailureToast -Title 'OCR 未识别到文字' -Message '截图区域内没有可识别的文本' | Out-Null
+      exit 0
+    }
+    Set-Clipboard -Value $text
+    $preview = if ($text.Length -gt 60) { $text.Substring(0, 60) + '…' } else { $text }
+    Show-ToolboxSuccessToast -Title '✓ 已复制识别结果' -Message $preview | Out-Null
+    exit 0
+  } finally
+  {
+    if (Test-Path -LiteralPath $tmpPng -PathType Leaf) { Remove-Item -LiteralPath $tmpPng -Force -ErrorAction SilentlyContinue }
+  }
 } else
 {
   # ================= 系统文本操作分支（Win+Shift+T） =================

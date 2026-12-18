@@ -55,11 +55,19 @@ def process_identity(pid: int) -> tuple[str, str] | None:
 
 
 def verified_power() -> str | None:
-    path=Path(os.environ.get('USERPROFILE',str(Path.home())))/'AppData/Local/lat3ncy-toolbox/power-policy-status.json'
+    local_app_data = os.environ.get('LOCALAPPDATA') or str(Path(os.environ.get('USERPROFILE', str(Path.home()))) / 'AppData' / 'Local')
+    path = Path(local_app_data) / 'lat3ncy-toolbox/power-policy-status.json'
     try:
         with path.open('rb') as stream:raw=stream.read(65537)
         if len(raw)>65536:return None
         beat=json.loads(raw.decode('utf-8-sig'))
+        if beat.get('version')==2 and beat.get('host')=='PowerPolicyHost.exe':
+            if Path(beat['repoRoot']).resolve()!=ROOT.resolve():return None
+            age=(datetime.now(timezone.utc)-datetime.fromisoformat(beat['updatedUtc'].replace('Z','+00:00'))).total_seconds()
+            if not -5<=age<=60:return None
+            identity=process_identity(int(beat['pid']))
+            if not identity or Path(identity[0]).name.lower()!='powerpolicyhost.exe' or identity[1]!=str(beat['creationFileTimeUtc']):return None
+            return 'running'
         if beat.get('identityVersion')!=1 or Path(beat['repoRoot']).resolve()!=ROOT.resolve() or Path(beat['scriptPath']).resolve()!=(ROOT/'tools/power-policy/PowerPolicy.ps1').resolve():return None
         age=(datetime.now(timezone.utc)-datetime.fromisoformat(beat['updatedUtc'].replace('Z','+00:00'))).total_seconds()
         if not -5<=age<=60:return None

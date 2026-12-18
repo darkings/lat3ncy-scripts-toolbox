@@ -94,6 +94,20 @@ class TranslateSelectedText {
         return this.RepoDir() "\tools\translate\translate.py"
     }
 
+    static ResolveNativeCli() {
+        return this.RepoDir() "\out\toolbox-cli.exe"
+    }
+
+    static PreferNativeCli(selected, retryOwner := 0) {
+        if IsObject(retryOwner)
+            return false
+        if (StrLen(selected) > 1800)
+            return false
+        if (StrLower(this.ResolveScript()) != StrLower(this.RepoDir() "\tools\translate\translate.py"))
+            return false
+        return FileExist(this.ResolveNativeCli()) != ""
+    }
+
     static ResolveConfig() {
         return this.RepoDir() "\tools\translate\config.toml"
     }
@@ -229,7 +243,7 @@ class TranslateSelectedText {
         pythonExe := this.ResolvePython()
         scriptPath := this.ResolveScript()
         configPath := this.ResolveConfig()
-        if !FileExist(scriptPath) {
+        if !FileExist(scriptPath) && !FileExist(this.ResolveNativeCli()) {
             Notify.Error("×", "翻译组件未找到")
             return
         }
@@ -258,6 +272,7 @@ class TranslateSelectedText {
         job := ""
         files := 0
         panelOpened := false
+        retryHeld := IsObject(retryOwner)
         try {
             this.ScavengeRequests()
             files := TranslationRequestFiles(this.RequestRoot(), this.RepoDir())
@@ -265,12 +280,19 @@ class TranslateSelectedText {
             inputFile := files.inputFile, outputFile := files.outputFile, resumeFile := resumeOwner.resumeFile
             if (IsObject(this.Workflow) && HasMethod(this.Workflow, "Context"))
                 this.Workflow.Context(requestId, selected, hotkeyX, hotkeyY, resumeFile, target, resumeOwner)
-            cmd := '"' pythonExe '" "' scriptPath '" --input-file "' inputFile '" --output-file "' outputFile '"'
-            cmd .= ' --request-id ' requestId ' --resume-file "' resumeFile '" --trace-file "' outputFile '.trace"'
-            if RegExMatch(target, "^(auto|zh|en)$")
-                cmd .= ' --target-language ' target
-            if FileExist(configPath)
-                cmd .= ' --config "' configPath '"'
+            if this.PreferNativeCli(selected, retryOwner) {
+                nativeCli := this.ResolveNativeCli()
+                cmd := '"' nativeCli '" translate --repo "' this.RepoDir() '" --input-file "' inputFile '" --output-file "' outputFile '"'
+                if RegExMatch(target, "^(auto|zh|en)$")
+                    cmd .= ' --target-language ' target
+            } else {
+                cmd := '"' pythonExe '" "' scriptPath '" --input-file "' inputFile '" --output-file "' outputFile '"'
+                cmd .= ' --request-id ' requestId ' --resume-file "' resumeFile '" --trace-file "' outputFile '.trace"'
+                if RegExMatch(target, "^(auto|zh|en)$")
+                    cmd .= ' --target-language ' target
+                if FileExist(configPath)
+                    cmd .= ' --config "' configPath '"'
+            }
             FileAppend selected, inputFile, "UTF-8"
             ; 翻译一开始就打开 WinUI 面板显示原文。
             panelOpened := this.OpenPanel(selected, hotkeyX, hotkeyY)
@@ -279,6 +301,11 @@ class TranslateSelectedText {
             ; 非等待启动：热键线程立刻返回，翻译在子进程里跑，AHK 定时器不受阻。
             job := ProcessNoWindow.StartAsync(cmd, "", this.ProcessTimeoutMs, true)
         } catch as err {
+            if (retryHeld && IsObject(retryOwner)) {
+                retryOwner.Holds := Max(0, retryOwner.Holds - 1)
+                if !this.KeepsResume(retryOwner)
+                    retryOwner.Cleanup(false)
+            }
             if IsObject(files) {
                 files.Busy := false
                 files.Cleanup(this.KeepsResume(files))
@@ -290,12 +317,6 @@ class TranslateSelectedText {
                 this.Workflow.Failed(requestId)
             this.ShowError("翻译失败")
             return
-        } finally {
-            if IsObject(retryOwner) {
-                retryOwner.Holds -= 1
-                if !this.KeepsResume(retryOwner)
-                    retryOwner.Cleanup(false)
-            }
         }
 
         task := {
@@ -306,7 +327,8 @@ class TranslateSelectedText {
             panelOpened: panelOpened,
             dismissed: false,
             started: A_TickCount,
-            keepSourceOnError: keepSourceOnError
+            keepSourceOnError: keepSourceOnError,
+            retryHeldOwner: retryHeld ? retryOwner : 0
         }
         task.resumeFile := resumeFile
         task.files := files
@@ -357,6 +379,11 @@ class TranslateSelectedText {
     }
 
     static CleanupTaskFiles(task) {
+        if task.HasOwnProp("retryHeldOwner") && IsObject(task.retryHeldOwner) {
+            held := task.retryHeldOwner
+            task.retryHeldOwner := 0
+            held.Holds := Max(0, held.Holds - 1)
+        }
         if task.HasOwnProp("files") {
             task.files.Busy := false
             clean := task.files.Cleanup(this.KeepsResume(task.files))

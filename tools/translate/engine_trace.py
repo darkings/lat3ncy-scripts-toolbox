@@ -21,7 +21,7 @@ def failure_kind(error: BaseException) -> str:
             break
         chain.append(current)
         reason = getattr(current, 'reason', None)
-        current = reason if isinstance(reason, BaseException) else current.__cause__
+        current = reason if isinstance(reason, BaseException) else (current.__cause__ or current.__context__)
     if any(isinstance(item, TimeoutError) for item in chain):
         return 'timeout'
     if any(isinstance(item, ssl.SSLError) for item in chain):

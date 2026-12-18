@@ -1,3 +1,4 @@
+fallback_on_auth_error = true
 # ============================================================
 # 划词翻译配置（stdlib only，无 pip 依赖）
 # ============================================================
@@ -7,18 +8,26 @@
 #   aliyun      阿里云机器翻译 TranslateGeneral
 #   google_gtx  无 Key 的 Google 网页翻译接口
 #   mymemory    MyMemory 公开接口
-# 普通网络/服务错误时按 首选引擎 -> google_gtx -> mymemory 自动回退。
-# 密钥缺失、无效或签名错误不会回退，AHK 会弹出系统 Toast。
+# 普通网络/服务/配额错误时按 首选引擎 -> google_gtx -> mymemory 自动回退。
+# 密钥缺失默认报配置错误；密钥无效/签名错误永远不回退，AHK 会弹系统 Toast。
 engine = "tencent"
 
-# 单次请求超时（秒）。AHK 侧 10s 杀进程，要给回退留余量。
+# 已显式配置云引擎但缺少密钥时：
+#   false（默认）= 直接报配置错误，提示去配置密钥；
+#   true         = 跳过该云引擎，直接用免费接口。
+# 这只影响「没密钥」；密钥填了但无效（鉴权失败）任何情况下都不回退。
+fallback_without_credentials = true
+
+# 单次请求超时（秒）。AHK 侧 14s 杀进程，要给回退留余量。
+# 非法值（<=0 / 非数字）会报 config 错误，不再静默修正。
 timeout_s = 4
 
-# 超过此长度截断后再译，避免 URL / 气泡过长。
+# 超过此长度直接返回 code=too_long（不截断、不切分）。AHK 面板仍显示完整原文。
 max_chars = 2000
 
 [cache]
 # %LOCALAPPDATA%\lat3ncy-toolbox\translate-cache\
+# 缓存按「实际引擎 + 影响输出的配置」隔离，记录带格式版本。
 max_size_mb = 10
 max_files = 500
 
@@ -41,3 +50,8 @@ project_id = 0
 access_key_id = ""
 access_key_secret = ""
 endpoint = "mt.cn-hangzhou.aliyuncs.com"
+
+# 可选：本地 Ollama 或 OpenAI 兼容翻译接口（API Key 存于 DPAPI 保险库或 OPENAI_API_KEY 环境变量）。
+[openai]
+base_url = ""
+model = "translategemma"

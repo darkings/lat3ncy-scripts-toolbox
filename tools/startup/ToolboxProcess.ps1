@@ -91,7 +91,7 @@ function Get-ToolboxPowerPolicySnapshot {
   if($HeartbeatProvider){
     try {
       $beat=& $HeartbeatProvider
-      if($beat -and $beat.identityVersion -eq 1){
+      if($beat -and $beat.PSObject.Properties['identityVersion'] -and $beat.identityVersion -eq 1){
         $expected=[IO.Path]::GetFullPath($PowerScript)
         $root=Split-Path (Split-Path (Split-Path $expected -Parent) -Parent) -Parent
         if([string]::Equals([IO.Path]::GetFullPath([string]$beat.scriptPath),$expected,[StringComparison]::OrdinalIgnoreCase) -and
@@ -116,6 +116,28 @@ function Get-ToolboxPowerPolicySnapshot {
             return $snapshot
           }
           if($identity.Status -eq 'unknown'){$heartbeatError='Heartbeat process identity is unreadable'}
+        }
+      } elseif($beat -and $beat.PSObject.Properties['version'] -and $beat.version -eq 2 -and
+               $beat.PSObject.Properties['host'] -and $beat.host -eq 'PowerPolicyHost.exe'){
+        $expected=[IO.Path]::GetFullPath($PowerScript)
+        $root=Split-Path (Split-Path (Split-Path $expected -Parent) -Parent) -Parent
+        if([string]::Equals([IO.Path]::GetFullPath([string]$beat.repoRoot).TrimEnd('\'),$root.TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase)){
+          if([int]$beat.pid -le 0 -or [long]$beat.creationFileTimeUtc -le 0){throw 'Invalid v2 heartbeat identity'}
+          $identity=& $IdentityProvider ([int]$beat.pid)
+          if($identity.Status -eq 'present' -and $identity.Name -ieq 'PowerPolicyHost' -and
+             [long]$identity.StartTicks -eq [long]$beat.creationFileTimeUtc){
+            if($beat.updatedUtc -is [datetime]){$updatedUtc=$beat.updatedUtc.ToUniversalTime()}
+            elseif($beat.updatedUtc -is [datetimeoffset]){$updatedUtc=$beat.updatedUtc.UtcDateTime}
+            else{$updatedUtc=[DateTimeOffset]::Parse([string]$beat.updatedUtc,[Globalization.CultureInfo]::InvariantCulture).UtcDateTime}
+            $age=($NowUtc.ToUniversalTime()-$updatedUtc).TotalSeconds
+            if($age -lt -5 -or $age -gt $MaxHeartbeatAgeSeconds){
+              return New-ToolboxProcessSnapshot -Status 'query-failed' -ErrorMessage 'PowerPolicyHost identity matches but heartbeat is stale or in the future'
+            }
+            $snapshot=New-ToolboxProcessSnapshot -Status 'running' -Processes @([pscustomobject]@{ProcessId=[int]$beat.pid})
+            $snapshot | Add-Member -NotePropertyName Evidence -NotePropertyValue 'heartbeat'
+            return $snapshot
+          }
+          if($identity.Status -eq 'unknown'){$heartbeatError='PowerPolicyHost heartbeat process identity is unreadable'}
         }
       }
     } catch {$heartbeatError='Invalid PowerPolicy heartbeat: '+$_.Exception.Message}

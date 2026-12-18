@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Lat3ncyToolbox.Core.Tests</RootNamespace>
+    <AssemblyName>Toolbox.Core.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Toolbox.Core\Toolbox.Core.csproj" />
+    <ProjectReference Include="..\..\src\CursorSizeHost\CursorSizeHost.csproj" />
+  </ItemGroup>
+</Project>

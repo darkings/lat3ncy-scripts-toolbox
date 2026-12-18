@@ -28,18 +28,37 @@ function Copy-ToolboxReleaseFile {
 }
 
 function Get-ToolboxReleaseChanges {
-    param([string]$Source,[string]$Target)
+    param([string]$Source,[string]$Target,[string[]]$PruneDirectory)
     $sourcePath=[IO.Path]::GetFullPath($Source).TrimEnd('\')
     if($sourcePath -ieq [IO.Path]::GetFullPath($Target).TrimEnd('\')){throw 'Release source equals target'}
     $entries=@(Get-ChildItem -LiteralPath $sourcePath -Recurse -Force)
     if(@($entries | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Release source cannot contain reparse points'}
+    $released=@{}
     foreach($file in $entries | Where-Object {-not $_.PSIsContainer -and $_.Name -notmatch '\.log(?:\.|$)'}){
         $relative=$file.FullName.Substring($sourcePath.Length).TrimStart('\')
+        $released[$relative]=$true
         $destination=Join-ToolboxReleasePath $Target $relative
         $hash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
         $exists=Test-Path -LiteralPath $destination -PathType Leaf
         $oldHash=if($exists){(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash}else{''}
         if($oldHash -ne $hash){[pscustomobject]@{Relative=$relative;Existed=$exists;BeforeHash=$oldHash;AfterHash=$hash}}
+    }
+    foreach($directory in $PruneDirectory){
+        # A later build may drop or rename artifacts; a managed directory must not keep them.
+        $prefix=$directory.Trim('\')
+        $pruneRoot=if($prefix -eq '.'){[IO.Path]::GetFullPath($Target).TrimEnd('\')}else{Join-ToolboxReleasePath $Target $prefix}
+        if(-not(Test-Path -LiteralPath $pruneRoot -PathType Container)){continue}
+        if((Get-Item -LiteralPath $pruneRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Release target cannot contain reparse points'}
+        $stale=@(Get-ChildItem -LiteralPath $pruneRoot -Recurse -Force)
+        if(@($stale | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}).Count){throw 'Release target cannot contain reparse points'}
+        foreach($file in $stale | Where-Object {-not $_.PSIsContainer -and $_.Name -notmatch '\.log(?:\.|$)'}){
+            $relative=$file.FullName.Substring($pruneRoot.Length).TrimStart('\')
+            if($prefix -ne '.'){$relative=$prefix+'\'+$relative}
+            if($released.ContainsKey($relative)){continue}
+            $null=Join-ToolboxReleasePath $Target $relative
+            # An empty AfterHash marks a removal; the backup restores the file on rollback.
+            [pscustomobject]@{Relative=$relative;Existed=$true;BeforeHash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash;AfterHash=''}
+        }
     }
 }
 
@@ -86,6 +105,53 @@ function Assert-ToolboxReleaseBackup {
     }
 }
 
+function Get-ToolboxReleaseRestorePlan {
+    param([string]$ReleaseDirectory,[string]$ExpectedTarget)
+    Assert-ToolboxReleaseBackup $ReleaseDirectory $ExpectedTarget
+    $manifest=Get-Content -LiteralPath (Join-Path $ReleaseDirectory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entries=@();$conflicts=@()
+    foreach($entry in $manifest.Files){
+        $path=Join-ToolboxReleasePath $ExpectedTarget $entry.Relative
+        $exists=Test-Path -LiteralPath $path -PathType Leaf
+        $current=if($exists){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}else{''}
+        # A committed release is at AfterHash; an already-restored one is at
+        # BeforeHash. Any other bytes belong to a later writer.
+        if($current -cne [string]$entry.AfterHash -and $current -cne [string]$entry.BeforeHash){
+            $conflicts+=[string]$entry.Relative
+            $action='conflict'
+        } elseif($current -ceq [string]$entry.BeforeHash){$action='already-prior'}
+        else {$action='restore'}
+        $entries+=[pscustomobject]@{Relative=[string]$entry.Relative;Action=$action;CurrentHash=$current;
+            InstalledHash=[string]$entry.AfterHash;BackupHash=[string]$entry.BeforeHash}
+    }
+    return [pscustomobject]@{Release=$ReleaseDirectory;Entries=@($entries);Conflicts=@($conflicts)}
+}
+
+function Assert-ToolboxReleaseRestorable {
+    param([string]$ReleaseDirectory,[string]$ExpectedTarget)
+    $plan=Get-ToolboxReleaseRestorePlan $ReleaseDirectory $ExpectedTarget
+    if($plan.Conflicts.Count){throw "Rollback conflict: $($plan.Conflicts -join ', '); scene preserved"}
+    return $plan
+}
+
+function Assert-ToolboxReleaseInstalled {
+    param([string]$ReleaseDirectory,[string]$ExpectedTarget,[switch]$VerifyBackupState)
+    Assert-ToolboxReleaseBackup $ReleaseDirectory $ExpectedTarget
+    $manifest=Get-Content -LiteralPath (Join-Path $ReleaseDirectory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach($entry in $manifest.Files){
+        $path=Join-ToolboxReleasePath $ExpectedTarget $entry.Relative
+        $expected=if($VerifyBackupState){[string]$entry.BeforeHash}else{[string]$entry.AfterHash}
+        # An empty expected hash means the file must be absent: a pruned artifact after
+        # installation, or any newly introduced file after a restore.
+        if(-not $expected){
+            if(Test-Path -LiteralPath $path -PathType Leaf){throw "Release installation left an unexpected file: $($entry.Relative)"}
+        } elseif(-not(Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $expected){
+            throw "Release installation verification failed: $($entry.Relative)"
+        }
+    }
+}
+
 function Restore-ToolboxRelease {
     param([string]$ReleaseDirectory,[string]$ExpectedTarget)
     Assert-ToolboxReleaseBackup $ReleaseDirectory $ExpectedTarget
@@ -112,8 +178,10 @@ function Assert-ToolboxReleaseReady {
     Assert-ToolboxReleaseBackup $ReleaseDirectory $ExpectedTarget
     $manifest=Get-Content -LiteralPath (Join-Path $ReleaseDirectory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach($entry in $manifest.Files){
-        $source=Join-ToolboxReleasePath $manifest.SourceRoot $entry.Relative
-        if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.AfterHash){throw 'Release source changed after preparation'}
+        if([string]$entry.AfterHash){
+            $source=Join-ToolboxReleasePath $manifest.SourceRoot $entry.Relative
+            if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.AfterHash){throw 'Release source changed after preparation'}
+        }
         Assert-ToolboxReleaseTargetFile $ExpectedTarget $entry
     }
 }
@@ -131,7 +199,8 @@ function Restore-ToolboxInstalledFiles {
             $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
             if($hash -eq $entry.AfterHash){$restore+=$entry}
             elseif(-not $entry.Existed -or $hash -ne $entry.BeforeHash){throw "Automatic rollback conflict: $($entry.Relative)"}
-        } elseif($entry.Existed){throw "Automatic rollback conflict (file removed): $($entry.Relative)"}
+        } elseif($entry.Existed -and [string]$entry.AfterHash){throw "Automatic rollback conflict (file removed): $($entry.Relative)"}
+        else {$restore+=$entry}
     }
     foreach($entry in $restore){
         $path=Join-ToolboxReleasePath $ExpectedTarget $entry.Relative
@@ -148,13 +217,21 @@ function Install-ToolboxRelease {
     if($null -eq $AppliedFiles){$AppliedFiles=[Collections.Generic.List[object]]::new()}
     try {
         foreach($entry in $manifest.Files){
-            $source=Join-ToolboxReleasePath $manifest.SourceRoot $entry.Relative
-            if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.AfterHash){throw 'Release source changed after preparation'}
             $destination=Join-ToolboxReleasePath $ExpectedTarget $entry.Relative
+            if([string]$entry.AfterHash){
+                $source=Join-ToolboxReleasePath $manifest.SourceRoot $entry.Relative
+                if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.AfterHash){throw 'Release source changed after preparation'}
+            }
             Assert-ToolboxReleaseTargetFile $ExpectedTarget $entry
             $AppliedFiles.Add($entry)
-            Copy-ToolboxReleaseFile $source $destination
-            if((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $entry.AfterHash){throw 'Release readback mismatch'}
+            if([string]$entry.AfterHash){
+                Copy-ToolboxReleaseFile $source $destination
+                if((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $entry.AfterHash){throw 'Release readback mismatch'}
+            } else {
+                # A pruned artifact leaves the target; its backup restores it on rollback.
+                [IO.File]::Delete($destination)
+                if([IO.File]::Exists($destination)){throw 'Release readback mismatch'}
+            }
         }
     } catch {
         Restore-ToolboxInstalledFiles $ReleaseDirectory $ExpectedTarget @($AppliedFiles.ToArray())

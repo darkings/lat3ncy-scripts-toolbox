@@ -9,36 +9,18 @@ function Get-ToolboxKnownFolderPath
     [string] $FallbackPath
   )
 
+  # 直接读 User Shell Folders 注册表，避免每次启动 watcher 都 Add-Type 现场调 csc.exe 编译（省去 400–1200ms）。
   try
   {
-    if (-not ('Lat3ncyKnownFolder' -as [type]))
-    {
-      Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class Lat3ncyKnownFolder {
-    [DllImport("shell32.dll")]
-    public static extern int SHGetKnownFolderPath(
-        ref Guid rfid,
-        uint dwFlags,
-        IntPtr hToken,
-        out IntPtr ppszPath);
-}
-"@
-    }
-
-    $guid = [Guid]$FolderId
-    $buffer = [IntPtr]::Zero
-    $hr = [Lat3ncyKnownFolder]::SHGetKnownFolderPath(
-      [ref]$guid,
-      0,
-      [IntPtr]::Zero,
-      [ref]$buffer
+    $guidKey = '{' + $FolderId.Trim('{}').ToUpperInvariant() + '}'
+    $raw = [Microsoft.Win32.Registry]::GetValue(
+      'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders',
+      $guidKey,
+      $null
     )
-    if ($hr -eq 0 -and $buffer -ne [IntPtr]::Zero)
+    if ($raw -is [string] -and $raw.Trim())
     {
-      $resolved = [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer)
-      [Runtime.InteropServices.Marshal]::FreeCoTaskMem($buffer)
+      $resolved = [Environment]::ExpandEnvironmentVariables($raw.Trim())
       if ($resolved)
       {
         return $resolved
@@ -78,17 +60,24 @@ function Copy-CaptureFileToClipboard
   try
   {
     $image = [Drawing.Image]::FromStream($sourceStream)
-    $pngStream = [IO.MemoryStream]::new()
-    $image.Save($pngStream, [Drawing.Imaging.ImageFormat]::Png)
-    $pngStream.Position = 0
+    if ([IO.Path]::GetExtension($Path).Equals('.png', [StringComparison]::OrdinalIgnoreCase))
+    {
+      # 源文件已是 PNG，直接复用原始字节，避免解码后再重新压缩编码成 PNG。
+      $pngStream = [IO.MemoryStream]::new($bytes)
+    } else
+    {
+      $pngStream = [IO.MemoryStream]::new()
+      $image.Save($pngStream, [Drawing.Imaging.ImageFormat]::Png)
+      $pngStream.Position = 0
+    }
 
     # CF_BITMAP 兼容 Word/QQ；PNG 格式保留透明通道，给支持它的应用用。
     $data = New-Object Windows.Forms.DataObject
     $data.SetImage($image)
     $data.SetData('PNG', $false, $pngStream)
     [Windows.Forms.Clipboard]::SetDataObject($data, $true)
-    # copy=true 仍是异步 OLE 拷贝；立刻 Dispose/退出时 PNG 流可能还没写完。
-    Start-Sleep -Milliseconds 150
+    # copy=true 仍是异步 OLE 拷贝；短暂留窗让 OLE 完成复制。
+    Start-Sleep -Milliseconds 50
   }
   finally
   {
@@ -107,42 +96,45 @@ function Copy-CaptureFileToClipboard
 function Find-ToolboxCaptureFile {
     param([string]$Directory,[string[]]$Extensions,[DateTime]$Since)
     # A cancellation cannot reselect a recent pre-existing capture.
-    return (Get-ChildItem -LiteralPath $Directory -File -ErrorAction SilentlyContinue |
-        Where-Object { $Extensions -contains $_.Extension.ToLowerInvariant() -and $_.LastWriteTimeUtc -ge $Since -and $_.CreationTimeUtc -ge $Since.AddMilliseconds(-250) } |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+    if(-not [IO.Directory]::Exists($Directory)){return $null}
+    $creationFloor=$Since.AddMilliseconds(-250)
+    $best=$null;$bestWrite=[DateTime]::MinValue
+    try{
+        foreach($item in [IO.DirectoryInfo]::new($Directory).EnumerateFiles()){
+            $ext=$item.Extension.ToLowerInvariant()
+            if($Extensions -notcontains $ext){continue}
+            if($item.LastWriteTimeUtc -lt $Since -or $item.CreationTimeUtc -lt $creationFloor){continue}
+            if($null -eq $best -or $item.LastWriteTimeUtc -gt $bestWrite){$best=$item;$bestWrite=$item.LastWriteTimeUtc}
+        }
+    }catch{return $null}
+    return $best
 }
 function Wait-ToolboxCaptureFile {
     param([string]$Directory,[string[]]$Extensions,[DateTime]$Since,[DateTime]$Deadline,[scriptblock]$IsCurrent)
     while(-not (Test-Path -LiteralPath $Directory -PathType Container)){
         if([DateTime]::UtcNow -ge $Deadline -or -not (& $IsCurrent)){return $null}
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds 150
     }
-    $watcher=$null;$created='ToolboxCaptureCreated-'+[guid]::NewGuid().ToString('N');$renamed='ToolboxCaptureRenamed-'+[guid]::NewGuid().ToString('N')
+    $watcher=$null
     try{
         $watcher=[IO.FileSystemWatcher]::new($Directory);$watcher.Filter='*.*';$watcher.IncludeSubdirectories=$false
         $watcher.NotifyFilter=[IO.NotifyFilters]::FileName -bor [IO.NotifyFilters]::LastWrite
-        Register-ObjectEvent $watcher Created -SourceIdentifier $created | Out-Null
-        Register-ObjectEvent $watcher Renamed -SourceIdentifier $renamed | Out-Null
-        $watcher.EnableRaisingEvents=$true
+        $changeTypes=[IO.WatcherChangeTypes]::Created -bor [IO.WatcherChangeTypes]::Renamed
         while([DateTime]::UtcNow -lt $Deadline){
             if(-not (& $IsCurrent)){return $null}
             $file=Find-ToolboxCaptureFile $Directory $Extensions $Since
             if($file){return $file}
-            $event=Wait-Event -SourceIdentifier $created -Timeout 1
-            if(-not $event){$event=Get-Event -SourceIdentifier $renamed -ErrorAction SilentlyContinue | Select-Object -First 1}
-            if($event){Remove-Event -EventIdentifier $event.EventIdentifier -ErrorAction SilentlyContinue}
+            $remainingMs=[int][Math]::Min(250, [Math]::Max(20, ($Deadline - [DateTime]::UtcNow).TotalMilliseconds))
+            # WaitForChanged 同时即时响应 Created 与 Renamed，避免 Renamed 傻等 1s Created 超时，也无事件订阅泄漏。
+            [void]$watcher.WaitForChanged($changeTypes, $remainingMs)
         }
     }finally{
-        Unregister-Event -SourceIdentifier $created -ErrorAction SilentlyContinue
-        Unregister-Event -SourceIdentifier $renamed -ErrorAction SilentlyContinue
-        Get-Event -SourceIdentifier $created -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue
-        Get-Event -SourceIdentifier $renamed -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue
-        if($watcher){$watcher.EnableRaisingEvents=$false;$watcher.Dispose()}
+        if($watcher){$watcher.Dispose()}
     }
     return $null
 }
 function Wait-ToolboxCaptureStable {
-    param([string]$Path,[DateTime]$Deadline,[scriptblock]$IsCurrent,[int]$PollMilliseconds=500)
+    param([string]$Path,[DateTime]$Deadline,[scriptblock]$IsCurrent,[int]$PollMilliseconds=500,[int]$RequiredUnchanged=3)
     $previousLength=-1;$previousWrite=[DateTime]::MinValue;$unchanged=0
     while([DateTime]::UtcNow -lt $Deadline){
         if(-not (& $IsCurrent)){return $false}
@@ -153,22 +145,27 @@ function Wait-ToolboxCaptureStable {
             try{$length=$stream.Length}finally{$stream.Dispose()}
             if($length -gt 0 -and $length -eq $previousLength -and $file.LastWriteTimeUtc -eq $previousWrite){$unchanged++}else{$unchanged=0}
             $previousLength=$length;$previousWrite=$file.LastWriteTimeUtc
-            if($unchanged -ge 3){return $true}
+            if($unchanged -ge $RequiredUnchanged){return $true}
         }catch{$unchanged=0}
         Start-Sleep -Milliseconds $PollMilliseconds
     }
     return $false
 }
 function Copy-ToolboxCaptureExtra {
-    param([string]$Source,[string]$Directory,[string]$Repo,[scriptblock]$IsCurrent)
+    param([string]$Source,[string]$Directory,[string]$Repo,[scriptblock]$IsCurrent,[string]$Mode='Screenshot',[string]$NameTemplate='')
     if(-not $Directory -or -not (& $IsCurrent)){return $null}
     $directoryPath=[Environment]::ExpandEnvironmentVariables($Directory)
     if(-not [IO.Path]::IsPathRooted($directoryPath)){$directoryPath=Join-Path $Repo $directoryPath}
     $directoryPath=[IO.Path]::GetFullPath($directoryPath)
     if([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Source)).TrimEnd('\') -ieq $directoryPath.TrimEnd('\')){return $Source}
     [void][IO.Directory]::CreateDirectory($directoryPath)
-    $stem=[IO.Path]::GetFileNameWithoutExtension($Source);$extension=[IO.Path]::GetExtension($Source)
-    $destination=Join-Path $directoryPath ($stem+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)+$extension)
+    $extension=[IO.Path]::GetExtension($Source)
+    $template=if($NameTemplate){$NameTemplate}else{'{mode}-{yyyyMMdd}-{HHmmss}-{guid8}'}
+    $stamp=[DateTime]::UtcNow;$guid=[guid]::NewGuid().ToString('N')
+    $name=$template.Replace('{mode}',$Mode.ToLowerInvariant()).Replace('{yyyyMMdd}',$stamp.ToString('yyyyMMdd')).Replace('{HHmmss}',$stamp.ToString('HHmmss')).Replace('{guid8}',$guid.Substring(0,8)).Replace('{guid}',$guid)
+    if($name -match '[\\/:*?"<>|]' -or $name.Contains('..') -or $name.Length -gt 128){throw 'capture-name-template'}
+    $destination=Join-Path $directoryPath ($name+$extension)
+    if([IO.File]::Exists($destination)){$destination=Join-Path $directoryPath ($name+'-'+$guid.Substring(0,6)+$extension)}
     $temporary=$destination+'.tmp';$inputStream=$null;$outputStream=$null
     try{
         $inputStream=[IO.File]::Open($Source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
@@ -187,13 +184,13 @@ function Copy-ToolboxCaptureExtra {
 }
 function Complete-ToolboxCapture {
     param([string]$Path,$Options,[string]$Repo,[string]$Mode,[scriptblock]$IsCurrent)
-    $result=@{state='stopped';clipboard='not_attempted';extra_copy='not_attempted'}
+    $result=@{state='stopped';clipboard='not_attempted';extra_copy='not_attempted';extra_path=''}
     if(-not $Options.CopyToClipboard){$result.clipboard='off'}
     if(-not $Options.ExtraDirectory){$result.extra_copy='off'}
     if(-not (& $IsCurrent)){return $result}
     # Copy and clipboard are independent: a bad optional directory cannot prevent paste.
     if($Options.ExtraDirectory){
-        try{if(Copy-ToolboxCaptureExtra $Path $Options.ExtraDirectory $Repo $IsCurrent){$result.extra_copy='success'}}catch{$result.extra_copy='failed'}
+        try{$copied=Copy-ToolboxCaptureExtra $Path $Options.ExtraDirectory $Repo $IsCurrent -Mode $Mode -NameTemplate $Options.NameTemplate;if($copied){$result.extra_copy='success';$result.extra_path=$copied}else{$result.extra_copy='failed'}}catch{$result.extra_copy='failed'}
     }
     if($Options.CopyToClipboard){try{Invoke-ToolboxCaptureCommit $Repo {
         if(& $IsCurrent){Copy-CaptureFileToClipboard -Path $Path -Mode $Mode;$result.clipboard='success'}
@@ -202,4 +199,11 @@ function Complete-ToolboxCapture {
     if($outcomes -contains 'failed'){$result.state=if($outcomes -contains 'success'){'partial'}else{'failed'}}
     elseif($outcomes -notcontains 'not_attempted'){$result.state='completed'}
     return $result
+}
+
+function Invoke-ToolboxCaptureAfterAction {
+    param([string]$Path,[ValidateSet('none','open','reveal')][string]$Action)
+    if($Action -eq 'none' -or -not (Test-Path -LiteralPath $Path -PathType Leaf)){return $false}
+    if($Action -eq 'open'){Start-Process -FilePath $Path;return $true}
+    Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"'+$Path+'"');return $true
 }

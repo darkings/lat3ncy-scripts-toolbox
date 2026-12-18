@@ -331,6 +331,10 @@ class ProcessNoWindowJob {
         this.CloseHandles()
     }
 
+    __Delete() {
+        try this.Dispose()
+    }
+
     CloseHandles() {
         if (this.hJob) {
             DllCall("CloseHandle", "Ptr", this.hJob)

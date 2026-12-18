@@ -85,7 +85,9 @@ function Stop-ToolboxReleaseRuntime {
         Initialize-ToolboxHudProbe
         $owner=[ToolboxReleaseHudProbe]::Owner()
         if($owner -ne 0 -and $owner -notin @($runtime.Hud | ForEach-Object {$_.Id})){
-            throw 'HUD window belongs to another checkout; refusing to stop it'
+            $ownerProc=Get-Process -Id $owner -ErrorAction SilentlyContinue
+            $elevatedHint=if($ownerProc -and -not $ownerProc.Path){' (resident HUD is likely running elevated as Administrator; stop it once with gsudo before deploying from a normal terminal)'}else{''}
+            throw ('HUD window belongs to another checkout; refusing to stop it'+$elevatedHint)
         }
         # Hold all verified handles before stopping any resident. A recycled PID
         # cannot become the target between the CIM check and Stop-Process.

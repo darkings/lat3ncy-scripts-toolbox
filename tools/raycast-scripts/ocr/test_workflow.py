@@ -30,13 +30,15 @@ class WorkflowTests(unittest.TestCase):
     def test_old_image_is_ignored_and_only_new_image_is_recognized(self):
         class Image:
             def close(self): pass
-        first, second = Image(), Image()
+        second = Image()
         core = types.SimpleNamespace(load_engine=Mock(return_value='engine'),
             extract_text=Mock(return_value='fixed\n中文|😀'), _clipboard_sequence=Mock(side_effect=[5, 6]))
+        grab = Mock(side_effect=[second])
         pil = types.SimpleNamespace(Image=types.SimpleNamespace(Image=Image),
-            ImageGrab=types.SimpleNamespace(grabclipboard=Mock(side_effect=[first, second])))
+            ImageGrab=types.SimpleNamespace(grabclipboard=grab))
         with patch.dict(sys.modules, {'ocr': core, 'PIL': pil}), patch.object(workflow.time, 'sleep'):
             self.assertEqual(('ok', 'fixed\n中文|😀'), workflow.capture_text(5, 1))
+        grab.assert_called_once()
         core.extract_text.assert_called_once_with('engine', second)
 
     def test_no_new_image_cancels_without_reading_or_copying_text(self):

@@ -3,7 +3,7 @@
 param()
 $ErrorActionPreference='Stop'
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$scripts=@(Get-ChildItem -LiteralPath @((Join-Path $repo 'ahk'),(Join-Path $repo 'shared'),(Join-Path $repo 'tools')) -Filter '*.ps1' -Recurse -File |
+$scripts=@(Get-ChildItem -LiteralPath @((Join-Path $repo 'ahk'),(Join-Path $repo 'scripts'),(Join-Path $repo 'shared'),(Join-Path $repo 'tools')) -Filter '*.ps1' -Recurse -File |
     Where-Object {$_.FullName -notmatch '\\(bin|obj|out|test-out|dist|\.venv[^\\]*|__pycache__)\\'})
 foreach($file in $scripts){
     $tokens=$null;$errors=$null
@@ -21,9 +21,9 @@ foreach($relative in @(
     'tools\startup\tests\PowerPolicyHeartbeat.Tests.ps1',
     'tools\startup\tests\Deployment.Tests.ps1',
     'tools\startup\tests\DeploymentLease.Tests.ps1',
+    'tools\startup\tests\HudReleaseRollback.Tests.ps1',
     'tools\build\tests\ManagedBuild.Tests.ps1',
-    'tools\power-policy\tests\Recovery.Tests.ps1',
-    'tools\theme-scheduler\tests\ThemeEntry.Tests.ps1'
+    'tools\power-policy\tests\Recovery.Tests.ps1'
 )){
     & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo $relative)
     if($LASTEXITCODE -ne 0){throw "Offline PowerShell test failed: $relative"}

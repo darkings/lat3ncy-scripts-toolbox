@@ -62,13 +62,16 @@ internal sealed class IslandSystemBackdrop : SystemBackdrop
             return;
         }
 
+        DisposeController();
+        DesktopAcrylicController? controller = null;
         try
         {
             // 默认 Desktop Acrylic，不要 Thin。
-            var controller = new DesktopAcrylicController();
+            controller = new DesktopAcrylicController();
             controller.SetSystemBackdropConfiguration(_config);
             bool added = controller.AddSystemBackdropTarget(connectedTarget);
             _controller = controller;
+            controller = null;
             HudLog.Line("island-backdrop-controller-ok=DesktopAcrylicController"
                 + " recipe=Acrylic.Default"
                 + " added=" + added
@@ -78,6 +81,7 @@ internal sealed class IslandSystemBackdrop : SystemBackdrop
         catch (Exception ex)
         {
             HudLog.Line("island-backdrop-controller-failed=" + ex);
+            try { controller?.Dispose(); } catch { }
             DisposeController();
         }
     }

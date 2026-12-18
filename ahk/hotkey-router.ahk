@@ -82,7 +82,8 @@ class HotkeyRouter {
                 normalized .= ">" modifier
         }
 
-        return normalized StrLower(SubStr(shortcut, position))
+        keyTail := RegExReplace(StrLower(SubStr(shortcut, position)), "\s*&\s*", " & ")
+        return normalized keyTail
     }
 
     static Validate(featureName, shortcut, registry := unset) {

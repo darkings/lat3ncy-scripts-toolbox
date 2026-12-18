@@ -14,6 +14,13 @@ class AudioSwitcher {
     static Task := ""
     static PollTimer := ""
 
+    static CliPath() {
+        SplitPath A_LineFile, , &featuresDir
+        SplitPath featuresDir, , &ahkDir
+        SplitPath ahkDir, , &repoDir
+        return repoDir "\out\toolbox-cli.exe"
+    }
+
     static ExePath() {
         SplitPath A_LineFile, , &featuresDir
         SplitPath featuresDir, , &ahkDir
@@ -45,7 +52,7 @@ class AudioSwitcher {
             return false
         try {
             text := FileRead(cfg, "UTF-8")
-            if RegExMatch(text, "m)^\s*auto_elevate\s*=\s*true\s*$")
+            if RegExMatch(text, "m)^\s*auto_elevate\s*=\s*true\s*(?:#.*)?$")
                 return true
         } catch {
             ; 配置读失败视为关闭自动提权
@@ -72,22 +79,30 @@ class AudioSwitcher {
         sudoExe := "C:\Windows\System32\sudo.exe"
         if FileExist(sudoExe)
             return sudoExe
-        if FileExist("gsudo.exe")
-            return "gsudo.exe"
+        for dir in StrSplit(EnvGet("PATH"), ";") {
+            dir := Trim(dir, ' "')
+            if (dir = "")
+                continue
+            candidate := RTrim(dir, "\") "\gsudo.exe"
+            if FileExist(candidate)
+                return candidate
+        }
         return ""
     }
 
     static BuildToggleCommand(exe, elevated := false) {
+        SplitPath exe, &exeName
+        toggleArgs := (StrLower(exeName) = "toolbox-cli.exe") ? "audio --toggle" : "--toggle"
         if !elevated
-            return '"' exe '" --toggle'
+            return '"' exe '" ' toggleArgs
         useSudo := this.ResolveSudo()
         if (useSudo = "")
             return ""
         if InStr(useSudo, "sudo.exe")
-            return useSudo " --inline `"" exe "`" --toggle"
+            return '"' useSudo '" --inline "' exe '" ' toggleArgs
         if InStr(useSudo, "gsudo")
-            return useSudo " --wait `"" exe "`" --toggle"
-        return useSudo " `"" exe "`" --toggle"
+            return '"' useSudo '" --wait "' exe '" ' toggleArgs
+        return '"' useSudo '" "' exe '" ' toggleArgs
     }
 
     ; 非等待启动。输出文件被占用时退回无输出模式（仍执行 SetDefault）。
@@ -243,7 +258,9 @@ class AudioSwitcher {
         if IsSet(receiverProbe)
             return receiverProbe.Call(this)
 
-        exe := this.ExePath()
+        exe := this.CliPath()
+        if !FileExist(exe)
+            exe := this.ExePath()
         if !FileExist(exe) {
             Notify.Error("×", "音频切换组件未找到")
             return

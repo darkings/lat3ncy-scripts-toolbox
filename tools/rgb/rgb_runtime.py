@@ -18,6 +18,7 @@ class RgbBusy(RuntimeError):
     pass
 
 
+@lru_cache(maxsize=8)
 def quit_flag_name(rgb_root: Path) -> str:
     identity = os.path.abspath(rgb_root)
     if sys.platform == 'win32':

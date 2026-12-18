@@ -32,6 +32,9 @@ internal sealed class TranslationPanel
     readonly MenuFlyoutItem _retry = new() { Text = "重试失败段 / 重新翻译", IsEnabled = false };
     readonly MenuFlyoutItem _sourceSpeech = new() { Text = "朗读原文", IsEnabled = false };
     readonly MenuFlyoutSubItem _targetLanguage = new() { Text = "切换目标语言", IsEnabled = false };
+    readonly MenuFlyoutItem _copyBoth = new() { Text = "复制原文与译文", IsEnabled = false };
+    readonly MenuFlyoutItem _exportMarkdown = new() { Text = "导出对照文本 (.md)", IsEnabled = false };
+    readonly MenuFlyoutSubItem _historyMenu = new() { Text = "本地翻译历史" };
     readonly MenuFlyout _menu = new();
     readonly TextBlock _progress = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 4), Visibility = Visibility.Collapsed };
     bool _speechReady;
@@ -54,6 +57,8 @@ internal sealed class TranslationPanel
     public event EventHandler? SettingsRequested;
     public event EventHandler<int>? WorkflowActionRequested;
     public event EventHandler<bool>? MenuStateChanged;
+    public event EventHandler? ExportRequested;
+    public event EventHandler<(string Source, string Result)>? HistoryEntrySelected;
 
     public bool IsPinned => _pinButton.IsChecked == true;
     public TranslationSource.Result CurrentSource => _source;
@@ -154,10 +159,13 @@ internal sealed class TranslationPanel
         AutomationProperties.SetName(more, "更多翻译操作");
         ToolTipService.SetToolTip(more, "更多操作");
         var menu = _menu;
+        menu.Opening += (_, _) => PopulateHistoryMenu();
         menu.Opened += (_, _) => MenuStateChanged?.Invoke(this, true);
         menu.Closed += (_, _) => MenuStateChanged?.Invoke(this, false);
         _retry.Click += (_, _) => WorkflowActionRequested?.Invoke(this, 3);
         _sourceSpeech.Click += (_, _) => WorkflowActionRequested?.Invoke(this, 4);
+        _copyBoth.Click += (_, _) => CopyRequested?.Invoke(this, "both");
+        _exportMarkdown.Click += (_, _) => ExportRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_retry);
         menu.Items.Add(_sourceSpeech);
         foreach (var option in new[] { ("译成中文", 5), ("译成英文", 6), ("中英自动互译", 7) })
@@ -168,6 +176,10 @@ internal sealed class TranslationPanel
             _targetLanguage.Items.Add(item);
         }
         menu.Items.Add(_targetLanguage);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(_copyBoth);
+        menu.Items.Add(_exportMarkdown);
+        menu.Items.Add(_historyMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
         var settings = new MenuFlyoutItem { Text = "工具箱设置" };
         settings.Click += (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty);
@@ -332,7 +344,50 @@ internal sealed class TranslationPanel
     {
         TranslationCopy.Outcome resultCopy = TranslationCopy.Resolve("result", _source, _result);
         ApplyCopyButton(_copyResultButton, resultCopy.Ok, "复制译文");
+        bool bothOk = _source.Ok && _result.Ok;
+        _copyBoth.IsEnabled = bothOk;
+        _exportMarkdown.IsEnabled = bothOk;
         SetSpeechState(_speechReady, _speechPlaying);
+    }
+
+    void PopulateHistoryMenu()
+    {
+        _historyMenu.Items.Clear();
+        var store = Lat3ncyToolbox.Core.Translate.TranslationHistoryService.Load();
+        var toggle = new ToggleMenuFlyoutItem
+        {
+            Text = "记录本地历史（默认关闭）",
+            IsChecked = store.Enabled
+        };
+        toggle.Click += (_, _) =>
+        {
+            try { Lat3ncyToolbox.Core.Translate.TranslationHistoryService.SetEnabled(toggle.IsChecked); }
+            catch { }
+        };
+        _historyMenu.Items.Add(toggle);
+
+        if (store.Entries.Count > 0)
+        {
+            _historyMenu.Items.Add(new MenuFlyoutSeparator());
+            foreach (var entry in store.Entries.Take(10))
+            {
+                string srcOneLine = entry.Source.Replace("\r", " ").Replace("\n", " ").Trim();
+                if (srcOneLine.Length > 26) srcOneLine = srcOneLine[..26] + "…";
+                var item = new MenuFlyoutItem { Text = srcOneLine };
+                string s = entry.Source;
+                string r = entry.Result;
+                item.Click += (_, _) => HistoryEntrySelected?.Invoke(this, (s, r));
+                _historyMenu.Items.Add(item);
+            }
+            _historyMenu.Items.Add(new MenuFlyoutSeparator());
+            var clear = new MenuFlyoutItem { Text = "清空本地历史" };
+            clear.Click += (_, _) =>
+            {
+                try { Lat3ncyToolbox.Core.Translate.TranslationHistoryService.Clear(); }
+                catch { }
+            };
+            _historyMenu.Items.Add(clear);
+        }
     }
 
     static void ApplyCopyButton(Button button, bool enabled, string label)

@@ -195,9 +195,16 @@ def save(changes: object, expected_revision: str, *, reset: bool = False,
         if revision != expected_revision:
             raise PreferenceError("settings_changed_reload")
         if reset_section is not None:
-            if snapshot(proposed={})['base_revision'] != expected_base_revision:
+            defaults = snapshot(proposed={})
+            if defaults['base_revision'] != expected_base_revision:
                 raise PreferenceError('settings_changed_reload')
             overlay.pop(reset_section, None)
+            # Same rule as a full reset: a section reset removes overrides instead of
+            # pinning today's TOML values; later edits stay as sparse explicit overrides.
+            changes = {section: {key: value for key, value in fields.items()
+                                 if value != defaults["values"][section][key]}
+                       for section, fields in changes.items()}
+            changes = {section: fields for section, fields in changes.items() if fields}
         if reset:
             defaults = snapshot(proposed={})
             if defaults["base_revision"] != expected_base_revision:

@@ -64,6 +64,7 @@ class TranslateTestBase(unittest.TestCase):
         # 测试禁止真实网络、HKCU 与真实缓存目录。
         self._patches = [
             mock.patch.object(tr, "read_user_env", return_value=""),
+            mock.patch.object(tr, "read_dpapi_secret", return_value=""),
             mock.patch.object(
                 tr,
                 "http_json",
@@ -78,7 +79,7 @@ class TranslateTestBase(unittest.TestCase):
         # 清空可能存在于进程环境里的凭证，避免用真实密钥。
         self._env = mock.patch.dict(
             os.environ,
-            {name: "" for name in tr.CREDENTIAL_ENV_NAMES},
+            {**{name: "" for name in tr.CREDENTIAL_ENV_NAMES}, "LAT3NCY_DISABLE_DPAPI_VAULT": "1"},
             clear=False,
         )
         self._env.start()

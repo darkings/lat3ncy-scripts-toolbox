@@ -1,0 +1,176 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.SystemInfra;
+
+namespace Lat3ncyToolbox.Core.Ops;
+
+public sealed record ResidentStatus(string Name, string State, int? Pid, string Detail);
+
+/// <summary>
+/// Unified native watchdog, launcher, and repo-scoped process supervisor.
+/// Replaces `Ensure-ToolboxRunning.ps1`, `Start-Toolbox.ps1`, `ToolboxProcess.ps1`,
+/// `Watchdog-Launch.vbs`, and `SilentRun.vbs` — zero VBS shims and real exit codes.
+/// </summary>
+public sealed class WatchdogService
+{
+    private readonly string _repoRoot;
+    private readonly RollingLogger _logger;
+
+    public WatchdogService(string repoRoot, RollingLogger? logger = null)
+    {
+        _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
+        _logger = logger ?? new RollingLogger(Path.Combine(RepoLocator.GetLocalAppDataRoot(), "startup.log"));
+    }
+
+    public string RepoHash => RepoLocator.ComputeRepoHashHex(_repoRoot, 16);
+    public string AhkInstanceMutexName => $"Local\\Lat3ncyToolbox-AHK-{RepoHash}";
+    public string DeployLeaseMutexName => $"Local\\Lat3ncyToolbox-Deploy-{RepoHash}";
+
+    public bool IsDeployLeaseHeld()
+    {
+        try
+        {
+            if (Mutex.TryOpenExisting(DeployLeaseMutexName, out var m))
+            {
+                m.Dispose();
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public bool IsAhkRunning()
+    {
+        try
+        {
+            if (Mutex.TryOpenExisting(AhkInstanceMutexName, out var m))
+            {
+                m.Dispose();
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public ResidentStatus CheckPowerPolicyHeartbeat(string? customStatusFile = null)
+    {
+        string path = customStatusFile ?? Path.Combine(RepoLocator.GetLocalAppDataRoot(), "power-policy-status.json");
+        if (!File.Exists(path))
+            return new ResidentStatus("powerPolicy", "not-running", null, "no_heartbeat");
+
+        try
+        {
+            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(path, 16384));
+            var root = doc.RootElement;
+            int pid = root.TryGetProperty("pid", out var p) && p.TryGetInt32(out int pidVal) ? pidVal : 0;
+            long createdFt = root.TryGetProperty("creationFileTimeUtc", out var ft) && ft.TryGetInt64(out long ftVal) ? ftVal : 0;
+            string updatedRaw = root.TryGetProperty("updatedUtc", out var u) ? u.GetString() ?? "" : "";
+
+            if (!DateTimeOffset.TryParse(updatedRaw, null, System.Globalization.DateTimeStyles.RoundtripKind, out var updatedUtc))
+                return new ResidentStatus("powerPolicy", "unknown", pid, "invalid_timestamp");
+
+            TimeSpan age = DateTimeOffset.UtcNow - updatedUtc.ToUniversalTime();
+            if (age > TimeSpan.FromSeconds(45) || age < TimeSpan.FromMinutes(-5))
+                return new ResidentStatus("powerPolicy", "not-running", pid, "stale_heartbeat");
+
+            if (createdFt > 0)
+            {
+                var (status, actualFt) = ProcessIdentity.TryGetCreationFileTime(pid);
+                if (status == ProcessIdentity.QueryResult.Exited)
+                    return new ResidentStatus("powerPolicy", "not-running", pid, "process_exited");
+                if (status == ProcessIdentity.QueryResult.Alive && actualFt != createdFt)
+                    return new ResidentStatus("powerPolicy", "not-running", pid, "pid_reused");
+            }
+            return new ResidentStatus("powerPolicy", "running", pid, "heartbeat_fresh");
+        }
+        catch (Exception ex)
+        {
+            return new ResidentStatus("powerPolicy", "unknown", null, ex.GetType().Name);
+        }
+    }
+
+    public string? FindAutoHotkeyV2()
+    {
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[] candidates =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AutoHotkey", "v2", "AutoHotkey64.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AutoHotkey", "v2", "AutoHotkeyU64.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AutoHotkey", "v2", "AutoHotkey64.exe"),
+            Path.Combine(userProfile, "scoop", "apps", "autohotkey", "current", "v2", "AutoHotkey64.exe"),
+            Path.Combine(userProfile, "scoop", "apps", "autohotkey", "current", "v2", "AutoHotkeyU64.exe")
+        ];
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    public bool StartAhk()
+    {
+        string? ahk = FindAutoHotkeyV2();
+        string mainAhk = Path.Combine(_repoRoot, "ahk", "main.ahk");
+        if (string.IsNullOrEmpty(ahk) || !File.Exists(mainAhk))
+        {
+            _logger.Error("StartAhk failed: AutoHotkey v2 or main.ahk missing");
+            return false;
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = ahk,
+            Arguments = ProcessIdentity.QuoteCommandLineArg(mainAhk),
+            WorkingDirectory = _repoRoot,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        using var proc = Process.Start(psi);
+        if (proc == null) return false;
+        _logger.Info($"StartAhk launched pid={proc.Id}");
+        return true;
+    }
+
+    public int RunWatchdogCycle()
+    {
+        if (IsDeployLeaseHeld())
+        {
+            _logger.Info("watchdog skipped: deploy lease active");
+            return 0;
+        }
+
+        int exitCode = 0;
+        if (!IsAhkRunning())
+        {
+            _logger.Warn("AHK not running; restarting");
+            if (!StartAhk()) exitCode = 1;
+        }
+
+        if (ControlsStore.IsModuleEnabled(_repoRoot, "power", defaultWhenMissing: true))
+        {
+            var pp = CheckPowerPolicyHeartbeat();
+            if (pp.State == "not-running")
+            {
+                _logger.Warn($"PowerPolicy not running ({pp.Detail}); requesting scheduled task start");
+                TryStartScheduledTask("PowerPolicy");
+            }
+        }
+        return exitCode;
+    }
+
+    private static void TryStartScheduledTask(string taskName)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe"),
+                Arguments = $"/Run /TN {ProcessIdentity.QuoteCommandLineArg(taskName)}",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(5000);
+        }
+        catch { }
+    }
+}

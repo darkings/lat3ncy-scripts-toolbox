@@ -5,7 +5,7 @@ $root=Join-Path ([IO.Path]::GetTempPath()) ('toolbox-build-'+[guid]::NewGuid().T
 $repo=Join-Path $root 'repo';$out=Join-Path $root 'out'
 [void][IO.Directory]::CreateDirectory($out)
 $components=@()
-foreach($item in @(@{Name='anchor-locator';Path='shared\notify\AnchorLocator.cs'},@{Name='audio-switcher';Path='tools\audio-switcher\AudioSwitcher.cs'})){
+foreach($item in @(@{Name='anchor-locator';Path='shared\notify\AnchorLocator.cs'})){
     $source=Join-Path $repo $item.Path
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($source))
     [IO.File]::WriteAllText($source,'source fixture')
@@ -24,25 +24,20 @@ try {
     $failed=$false;try{Test-ToolboxManagedBuild $repo $path | Out-Null}catch{$failed=$_.Exception.Message -match 'source changed'}
     Assert $failed 'source drift invalidates provenance'
     [IO.File]::WriteAllText($source,'source fixture')
-    $binary=Join-Path $out 'audio-switcher.exe'
+    $binary=Join-Path $out 'anchor-locator.exe'
     [IO.File]::WriteAllText($binary,'modified artifact')
     $failed=$false;try{Test-ToolboxManagedBuild $repo $path | Out-Null}catch{$failed=$_.Exception.Message -match 'artifact changed'}
     Assert $failed 'artifact drift invalidates provenance'
     [IO.File]::WriteAllText($binary,'artifact fixture; never executed')
     $manifest.Components=@($components[0],$components[0]);Save-Fixture
-    $failed=$false;try{Test-ToolboxManagedBuild $repo $path | Out-Null}catch{$failed=$_.Exception.Message -match 'duplicate'}
+    $failed=$false;try{Test-ToolboxManagedBuild $repo $path | Out-Null}catch{$failed=$_.Exception.Message -match 'Unsupported|duplicate'}
     Assert $failed 'duplicate components cannot hide missing helper'
     $manifest.Components=$components;$manifest.Components[0].OutputPath='..\anchor-locator.exe';Save-Fixture
     $failed=$false;try{Test-ToolboxManagedBuild $repo $path | Out-Null}catch{$failed=$true}
     Assert $failed 'foreign artifact path is rejected'
     $components[0].OutputPath='anchor-locator.exe'
     $manifest.Components=@($components[0]);Save-Fixture
-    $failed=$false;try{Test-ToolboxManagedBuild $repo $path | Out-Null}catch{$failed=$true}
-    Assert $failed 'default verification still requires both helpers'
     Assert ((Test-ToolboxManagedBuild $repo $path -ExpectedComponents anchor-locator).Status -eq 'verified') 'explicit anchor-only manifest verifies'
-    $manifest.Components=@($components[1]);Save-Fixture
-    $failed=$false;try{Test-ToolboxManagedBuild $repo $path -ExpectedComponents anchor-locator | Out-Null}catch{$failed=$true}
-    Assert $failed 'single audio manifest cannot satisfy anchor selection'
     [Console]::Out.WriteLine('PASS: managed build provenance tests')
 } finally {
     $resolved=[IO.Path]::GetFullPath($root)

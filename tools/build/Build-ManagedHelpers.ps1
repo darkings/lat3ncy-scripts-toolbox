@@ -1,8 +1,8 @@
 # Builds into a fresh isolated directory; never replaces production helpers.
 [CmdletBinding()]
 param([string]$OutputDirectory,
-    [ValidateSet('anchor-locator','audio-switcher')]
-    [Alias('Component')][string[]]$SelectedComponents=@('anchor-locator','audio-switcher'))
+    [ValidateSet('anchor-locator')]
+    [Alias('Component')][string[]]$SelectedComponents=@('anchor-locator'))
 $ErrorActionPreference='Stop'
 if(-not $SelectedComponents.Count -or @($SelectedComponents | Select-Object -Unique).Count -ne $SelectedComponents.Count){throw 'Invalid managed component selection'}
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -15,8 +15,7 @@ if(Test-Path -LiteralPath $output){throw 'Build output must be a new directory (
 $compiler=Resolve-ToolboxFrameworkCompiler
 $components=@()
 foreach($component in @(
-    @{Name='anchor-locator';Source='shared\notify\AnchorLocator.cs';References=@('UIAutomationClient','UIAutomationTypes','WindowsBase')},
-    @{Name='audio-switcher';Source='tools\audio-switcher\AudioSwitcher.cs';References=@()}
+    @{Name='anchor-locator';Source='shared\notify\AnchorLocator.cs';References=@('UIAutomationClient','UIAutomationTypes','WindowsBase')}
 )){
     if($component.Name -notin $SelectedComponents){continue}
     $source=Join-Path $repo $component.Source
@@ -36,8 +35,7 @@ foreach($component in @(
 }
 # Both switches run synthetic data only: no UIA lookup or audio device access.
 foreach($probe in @(
-    @{Name='anchor-locator';Arguments='--self-test'},
-    @{Name='audio-switcher';Arguments='--controls-self-test'}
+    @{Name='anchor-locator';Arguments='--self-test'}
 )){
 if($probe.Name -notin $SelectedComponents){continue}
 $info=[Diagnostics.ProcessStartInfo]::new()

@@ -1,4 +1,4 @@
-﻿#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0
 #Warn VarUnset, StdOut
 #Include ..\main.ahk
 
@@ -867,15 +867,9 @@ foregroundSource := FileRead(A_ScriptDir "\..\features\foreground-process.ahk", 
 notifySourceForToast := FileRead(A_ScriptDir "\..\..\shared\notify\notify.ahk", "UTF-8")
 toastSource := FileRead(A_ScriptDir "\..\..\shared\notify\toast.ps1", "UTF-8")
 toastAdapterSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\_lib\notify.ps1", "UTF-8")
-themeUtilsSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\ThemeUtils.ps1", "UTF-8")
-themeUpdateSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Update-ThemeSchedule.ps1", "UTF-8")
-themeLightSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Set-Theme-Light.ps1", "UTF-8")
-themeDarkSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Set-Theme-Dark.ps1", "UTF-8")
-themeApplySource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Apply-ThemeNow.ps1", "UTF-8")
-themeCursorsSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Apply-CursorsNow.ps1", "UTF-8")
-themeTailSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Set-Theme-Tail.ps1", "UTF-8")
-themeInstallSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Install-ThemeScheduler.ps1", "UTF-8")
-themeUninstallSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\Uninstall-ThemeScheduler.ps1", "UTF-8")
+themeEngineSource := FileRead(A_ScriptDir "\..\..\src\Toolbox.Core\Theme\ThemeSchedulerEngine.cs", "UTF-8")
+themeCursorSource := FileRead(A_ScriptDir "\..\..\src\Toolbox.Core\Theme\CursorSchemeService.cs", "UTF-8")
+themeHostedSource := FileRead(A_ScriptDir "\..\..\tools\ime-hud-winui\ThemeHostedService.cs", "UTF-8")
 themeConfigSource := FileRead(A_ScriptDir "\..\..\tools\theme-scheduler\config.toml", "UTF-8")
 audioSwitcherSource := FileRead(A_ScriptDir "\..\features\audio-switcher.ahk", "UTF-8")
 runNoWindowSource := FileRead(A_ScriptDir "\..\..\shared\notify\run-nowindow.ahk", "UTF-8")
@@ -1206,48 +1200,17 @@ AudioSwitcher.Finish()
 AssertEqual(true, leakJob.HandlesClosed, "audio switcher disposes an unfinished job instead of leaking handles")
 AssertEqual("", AudioSwitcher.Job, "audio switcher clears the job reference on finish")
 AssertEqual(false, AudioSwitcher.Busy, "audio switcher releases the busy flag on finish")
-audioSwitcherCs := FileRead(A_ScriptDir "\..\..\tools\audio-switcher\AudioSwitcher.cs", "UTF-8")
+AssertEqual(false, FileExist(A_ScriptDir "\..\..\tools\audio-switcher\AudioSwitcher.cs") != "", "legacy AudioSwitcher.cs is retired")
+audioSwitcherCs := FileRead(A_ScriptDir "\..\..\src\Toolbox.Core\Audio\AudioSwitcherService.cs", "UTF-8")
 audioSwitcherCfg := FileRead(A_ScriptDir "\..\..\tools\audio-switcher\config.toml", "UTF-8")
-AssertContains(audioSwitcherCs, "TogglePreferredOutputs()", "audio switcher toggle uses preferred G27Q2/AirPods pair")
-AssertContains(audioSwitcherCs, "IsPreferredHeadset", "audio switcher prefers AirPods stereo")
-AssertContains(audioSwitcherCs, "Hands-Free", "audio switcher excludes Hands-Free endpoints")
-AssertContains(audioSwitcherCs, "BluetoothSetServiceState", "audio switcher can enable AirPods A2DP")
-AssertContains(audioSwitcherCs, "BluetoothGetDeviceInfo", "audio switcher refreshes device info before enabling A2DP")
-AssertContains(audioSwitcherCs, "BluetoothServiceEnable", "audio switcher only enables Bluetooth audio sink")
-AssertContains(audioSwitcherCs, "TryRecoverA2dpLink", "audio switcher can recover a stuck A2DP link")
-AssertContains(audioSwitcherCs, "BluetoothServiceDisable", "audio switcher uses A2DP disable only inside stuck-link recovery")
-AssertContains(audioSwitcherCs, "recover A2DP disable", "audio switcher re-negotiates A2DP disable/enable in recovery")
-AssertContains(audioSwitcherCs, "recover skip not-paired", "audio switcher never bounces A2DP for an unpaired headset")
-AssertNotContains(audioSwitcherCs, "BluetoothRemoveDevice", "audio switcher never unpairs the headset")
-AssertContains(audioSwitcherCs, "PnpFallbackEnabled = false", "audio switcher disables PNP fallback by default")
-AssertContains(audioSwitcherCs, "skip Pnp fallback", "audio switcher can skip Enable-PnpDevice")
-AssertContains(audioSwitcherCs, "PreferredHeadsetBluetoothConnected()", "audio switcher still inspects Bluetooth connected state")
-AssertContains(audioSwitcherCs, "HeadsetConnectAttempt", "audio switcher separates link success from Bluetooth connected")
-AssertContains(audioSwitcherCs, "FinishHeadsetConnect(", "audio switcher classifies headset connect failures")
-AssertContains(audioSwitcherCs, "LinkActionSucceeded", "audio switcher waits the full budget after a real link action")
-AssertContains(audioSwitcherCs, "StuckWaitMs", "audio switcher waits before declaring stereo not ready")
-AssertContains(audioSwitcherCs, "ERROR|蓝牙已连但立体声未就绪", "audio switcher reports stereo-not-ready after wait and recovery")
-AssertContains(audioSwitcherCs, "ERROR|连接超时", "audio switcher reports wait timeout separately")
-AssertContains(audioSwitcherCs, "ERROR|耳机未取出或不在附近", "audio switcher reports remembered-but-disconnected headset")
-AssertContains(audioSwitcherCs, "ERROR|设备节点不存在", "audio switcher maps missing PnP node separately")
-AssertContains(audioSwitcherCs, "ERROR|耳机未激活", "audio switcher refuses SetDefault on non-ACTIVE endpoints")
-AssertContains(audioSwitcherCs, "--debug-dump", "audio switcher exposes read-only debug dump")
-AssertContains(audioSwitcherCs, "--recover", "audio switcher exposes manual A2DP recovery")
+AssertContains(audioSwitcherCs, "class AudioSwitcherService", "native .NET 10 AudioSwitcherService is present")
+AssertContains(audioSwitcherCs, "0000110B-0000-1000-8000-00805F9B34FB", "audio switcher enables A2DP sink only")
+AssertContains(audioSwitcherCs, "0xE000020B", "audio switcher still detects missing device instance")
 AssertContains(audioSwitcherCfg, "pnp_fallback = false", "audio switcher config keeps PNP fallback off")
 AssertContains(audioSwitcherCfg, "auto_elevate = false", "audio switcher config keeps auto elevate off")
 AssertContains(audioSwitcherCfg, "connect_wait_ms = 12000", "audio switcher config wait stays 12s")
-AssertContains(audioSwitcherCs, "0000110B-0000-1000-8000-00805F9B34FB", "audio switcher enables A2DP sink only")
-AssertContains(audioSwitcherCs, "G27Q2", "audio switcher falls back to G27Q2")
-AssertContains(audioSwitcherCs, "耳机未就绪", "audio switcher keeps a generic headset-not-ready fallback")
-AssertContains(audioSwitcherCs, "0xE000020B", "audio switcher still detects missing device instance")
-AssertContains(audioSwitcherCs, "(device.State & DeviceStateActive) == 0", "audio switcher never SetDefaults a non-active endpoint")
-AssertNotContains(audioSwitcherCs, "knownHeadset", "audio switcher no longer SetDefaults stale AirPods endpoints")
-AssertContains(audioSwitcherCs, "ConnectPreferredHeadset()", "audio switcher connects remembered AirPods before reporting not ready")
-AssertContains(audioSwitcherCs, "DeviceStateMaskAll", "audio switcher looks up unpaired-but-remembered AirPods endpoints")
-AssertContains(audioSwitcherCs, "PKEY_Device_DeviceDesc", "audio switcher can identify remembered AirPods by DeviceDesc")
-AssertContains(audioSwitcherCs, "AddRememberedHeadsetIds(", "audio switcher recovers remembered AirPods endpoint IDs from the registry")
-AssertContains(audioSwitcherCs, "ConnectAirPodsAudioProfile()", "audio switcher starts AirPods A2DP like the Bluetooth panel")
-AssertContains(audioSwitcherCs, "WSASetService", "audio switcher registers the Bluetooth audio profile before waiting")
+AssertContains(audioSwitcherCs, "DeviceStateAll", "audio switcher enumerates all endpoint states")
+AssertContains(audioSwitcherCs, "PkeyDeviceDesc", "audio switcher can identify remembered headsets by DeviceDesc")
 screenshotSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\screenshot.ps1", "UTF-8")
 screenshotOcrSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\screenshot-ocr.ps1", "UTF-8")
 ocrPySource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\ocr\ocr.py", "UTF-8")
@@ -1280,7 +1243,7 @@ restartAhkSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\restart-a
 toggleRgbSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\toggle-rgb.ps1", "UTF-8")
 nextWallpaperSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\next-wallpaper.ps1", "UTF-8")
 AssertContains(restartAhkSource, "@raycast.mode silent", "restart AutoHotkey stays silent so Raycast closes")
-AssertContains(restartAhkSource, "Show-SystemToast -Title", "restart AutoHotkey success uses system toast")
+AssertContains(restartAhkSource, "Show-ToolboxSuccessToast -Title", "restart AutoHotkey success uses shared toast wrapper")
 AssertContains(restartAhkSource, "IME HUD 已重载", "restart AutoHotkey reports the IME HUD reload too")
 ; 常驻 HUD 跑的是旧 exe，不一起结束的话新协议永远不生效。
 AssertContains(restartAhkSource, "ImeHudWinUi.exe", "restart AutoHotkey also targets the resident IME HUD")
@@ -1294,7 +1257,7 @@ AssertNotContains(restartAhkSource, "Write-Output", "restart AutoHotkey does not
 reloadImeHudSource := FileRead(A_ScriptDir "\..\..\tools\raycast-scripts\reload-ime-hud.ps1", "UTF-8")
 AssertNotContains(reloadImeHudSource, "Write-Host", "reload IME HUD writes nothing to stdout")
 AssertNotContains(reloadImeHudSource, "Write-Output", "reload IME HUD does not use Write-Output either")
-AssertContains(reloadImeHudSource, "Show-SystemToast", "reload IME HUD reports through the system toast only")
+AssertContains(reloadImeHudSource, "Show-ToolboxSuccessToast", "reload IME HUD reports through the shared toast wrapper")
 AssertNotContains(restartAhkSource, "Show-ToolboxNotify", "restart AutoHotkey no longer uses shared HUD")
 AssertNotContains(restartAhkSource, "Write-Output `"✓ $successText`"", "restart AutoHotkey no longer falls back to stdout HUD")
 AssertContains(toggleRgbSource, "@raycast.mode silent", "toggle RGB stays silent so Raycast closes")
@@ -1303,11 +1266,9 @@ AssertContains(toggleRgbSource, "RGB 灯光已关闭", "toggle RGB reports light
 AssertContains(toggleRgbSource, "RGB 灯光已开启", "toggle RGB reports lights on")
 AssertNotContains(toggleRgbSource, "Show-ToolboxNotify", "toggle RGB no longer uses shared HUD")
 AssertContains(nextWallpaperSource, "@raycast.mode silent", "next wallpaper stays silent so Raycast closes")
-AssertContains(nextWallpaperSource, "lat3ncy-next-wallpaper", "next wallpaper serializes concurrent calls")
-AssertContains(nextWallpaperSource, "Get-NextWallpaperImage", "next wallpaper advances the configured pool")
-AssertContains(nextWallpaperSource, "Get-DesktopWallpaperPath", "next wallpaper starts from the current desktop image")
-AssertContains(nextWallpaperSource, "Set-DesktopWallpaper", "next wallpaper sets the desktop image")
-AssertContains(nextWallpaperSource, "Sync-LockScreenWallpaper", "next wallpaper syncs the same image to the lock screen")
+AssertContains(nextWallpaperSource, "out\toolbox-cli.exe", "next wallpaper delegates to native toolbox-cli")
+AssertContains(nextWallpaperSource, "theme next-wallpaper", "next wallpaper invokes native theme next-wallpaper command")
+AssertNotContains(nextWallpaperSource, "ThemeUtils.ps1", "next wallpaper no longer depends on legacy ThemeUtils.ps1")
 AssertNotContains(nextWallpaperSource, "Show-SystemToast -Title 'Wallpaper and lock screen updated'", "next wallpaper success stays silent")
 AssertContains(ocrPySource, "✓ OCR 文本已复制", "ocr.py reports the copied text through the system toast")
 AssertNotContains(screenshotOcrSource, "Show-ToolboxNotify", "screenshot OCR no longer uses shared HUD")
@@ -1327,48 +1288,11 @@ AssertNotContains(toastAdapterSource, "Start-Process -FilePath `"powershell.exe`
 AssertEqual(false, FileExist(A_ScriptDir "\..\..\shared\notify\notify-cli.ahk") != "", "legacy notify-cli.ahk is gone")
 AssertEqual(false, DirExist(A_ScriptDir "\..\..\shared\notify\dev") != "", "legacy shared/notify/dev directory is gone")
 AssertEqual(false, DirExist(A_ScriptDir "\..\..\tools\dsh-remote") != "", "dsh-remote tool is gone")
-AssertContains(themeUtilsSource, "-WindowStyle Hidden", "theme action hides PowerShell")
-AssertContains(themeUtilsSource, "-Hidden", "theme settings mark the task hidden")
-AssertContains(themeUtilsSource, "function Set-WindowsColorMode", "theme mode writes Apps/System then refreshes shell")
-AssertContains(themeUtilsSource, "Restart-ThemeExplorerShell", "theme mode can restart Explorer to resync tray")
-AssertContains(themeUtilsSource, "RefreshImmersiveColorPolicyState", "theme refresh uses uxtheme color policy")
-AssertContains(themeUtilsSource, "WM_THEMECHANGED", "theme refresh broadcasts WM_THEMECHANGED")
-AssertContains(themeUtilsSource, "Invoke-ThemeShellRefresh -RestartExplorer:", "system color switch restarts Explorer")
-AssertContains(themeUtilsSource, "CabinetWClass", "theme refresh enumerates Explorer folder windows")
-AssertContains(themeUtilsSource, "ExploreWClass", "theme refresh also covers legacy Explorer windows")
-AssertContains(themeUtilsSource, "DwmSetWindowAttribute", "theme refresh sets Explorer DWM immersive dark mode")
-AssertContains(themeUtilsSource, "DWMWA_CAPTION_COLOR", "theme refresh paints Explorer caption to match Apps")
-AssertContains(themeUtilsSource, "DWMWA_BORDER_COLOR", "theme refresh paints Explorer border to match Apps")
-AssertContains(themeUtilsSource, "DWMWA_TEXT_COLOR", "theme refresh paints Explorer caption text to match Apps")
-AssertContains(themeUtilsSource, "RedrawWindow", "theme refresh force-repaints Explorer client and frame")
-AssertContains(themeUtilsSource, "RefreshExplorerWindows", "theme refresh exposes Explorer window DWM helper")
-AssertContains(themeUtilsSource, "SendMessageTimeoutStr(hWnd, WM_SETTINGCHANGE", "theme refresh pokes open Explorer windows with ImmersiveColorSet")
-AssertContains(themeUtilsSource, "Shell.Application", "theme refresh reloads open Explorer views without closing them")
-AssertContains(themeUtilsSource, "$window.Refresh()", "theme refresh calls Shell.Application.Refresh on folder windows")
-AssertContains(themeUtilsSource, "function ConvertTo-CanonicalPath", "wallpaper selection canonicalizes paths")
-AssertContains(themeUtilsSource, "function Test-SameWallpaperPath", "wallpaper selection compares canonical paths")
-AssertContains(themeUtilsSource, "function Get-NextWallpaperImage", "theme can pick the next wallpaper from the pool")
-AssertContains(themeUtilsSource, "Get-NextWallpaperImage -Config $Config -CurrentPath (Get-DesktopWallpaperPath) -Mode $Mode", "light and dark advance the same ordered pool")
-AssertNotContains(themeUtilsSource, "DayOfYear % $count", "wallpaper selection no longer uses the date index")
-AssertContains(themeUtilsSource, "function Set-WindowsCursorScheme", "theme can switch cursor schemes with color mode")
-AssertContains(themeUtilsSource, "function Disable-AccessibilityCursorOverlay", "cursor scheme clears the Accessibility colored pointer overlay")
-AssertContains(themeUtilsSource, "CursorColor", "cursor overlay uses the Accessibility CursorColor value")
-AssertContains(themeUtilsSource, "SPI_SETCURSORS", "cursor switch refreshes pointers via SystemParametersInfo")
-AssertContains(themeUtilsSource, "SetSystemCursor", "cursor switch also applies live pointers via SetSystemCursor")
-AssertContains(themeUtilsSource, "function Sync-ThemeFileCursors", "cursor switch writes the live .theme so unlock cannot restore Windows 11 pointers")
-AssertContains(themeUtilsSource, "MSFT_TaskSessionStateChangeTrigger", "cursor restore uses a session-state scheduled task")
-AssertContains(themeUtilsSource, "SessionUnlock", "cursor restore fires on unlock")
-AssertContains(themeCursorsSource, "Set-WindowsCursorScheme -Mode $desired", "unlock restore reapplies the current cursor scheme")
-AssertContains(themeCursorsSource, "$offsets = @(0, 1.5, 4)", "unlock restore retries after Windows 11 delayed default pointers")
-AssertContains(themeInstallSource, "Theme-Apply-Cursors", "installer registers the unlock cursor task")
-AssertContains(themeUninstallSource, "Theme-Apply-Cursors", "uninstaller removes the unlock cursor task")
-AssertContains(themeUpdateSource, "Theme-Apply-Cursors", "schedule updater keeps the unlock cursor task")
-AssertContains(themeUtilsSource, "HKCU:\Control Panel\Cursors", "cursor switch writes the current-user cursor key")
-AssertContains(themeUtilsSource, "resources\cursors\", "cursor switch defaults to repo resources/cursors")
-AssertContains(themeLightSource, "Start-ThemeTail -Mode 'light'", "light theme dispatches the independent tail process")
-AssertContains(themeDarkSource, "Start-ThemeTail -Mode 'dark'", "dark theme dispatches the independent tail process")
-AssertContains(themeTailSource, "Set-WindowsCursorScheme -Mode $Mode", "tail applies the cursor scheme for the new mode")
-AssertContains(themeApplySource, "Set-WindowsCursorScheme -Mode `$desired", "login align still applies cursor when color is already correct")
+AssertEqual(false, FileExist(A_ScriptDir "\..\..\tools\theme-scheduler\ThemeUtils.ps1") != "", "legacy ThemeUtils.ps1 is retired")
+AssertContains(themeEngineSource, "class ThemeSchedulerEngine", "native C# theme engine is present")
+AssertContains(themeCursorSource, "SPI_SETCURSORS", "native cursor service refreshes pointers via SystemParametersInfo")
+AssertContains(themeHostedSource, "WTSRegisterSessionNotification", "hosted theme service subscribes to session unlock events")
+AssertContains(themeHostedSource, "WTS_SESSION_UNLOCK", "hosted theme service reapplies cursors on unlock")
 AssertContains(themeConfigSource, "[cursor]", "theme config exposes an independent cursor section")
 AssertContains(themeConfigSource, "切深浅色时同步换鼠标", "cursor switch is documented independently from wallpaper")
 AssertContains(themeConfigSource, "enabled = true", "cursor switch is enabled")
@@ -1380,12 +1304,6 @@ AssertEqual(true, FileExist(A_ScriptDir "\..\..\resources\cursors\Agreement.txt"
 AssertEqual(true, FileExist(A_ScriptDir "\..\..\resources\cursors\light\arrow.cur") != "", "light cursor pack includes arrow.cur")
 AssertEqual(true, FileExist(A_ScriptDir "\..\..\resources\cursors\dark\arrow.cur") != "", "dark cursor pack includes arrow.cur")
 AssertContains(themeConfigSource, "[keyboard_backlight]", "theme config exposes keyboard_backlight section")
-AssertContains(themeUtilsSource, "function Set-ThinkPadKeyboardBacklight", "theme utils defines keyboard backlight setter")
-AssertContains(themeUtilsSource, "function Test-ThinkPadCapability", "theme utils defines ThinkPad capability test")
-AssertContains(themeTailSource, "Set-ThinkPadKeyboardBacklight", "tail aligns the keyboard backlight")
-AssertContains(themeTailSource, "Sync-LockScreenWallpaper", "tail syncs the lock screen wallpaper")
-AssertContains(themeApplySource, "Set-ThinkPadKeyboardBacklight -Mode `$desired", "theme apply aligns backlight on logon")
-AssertContains(themeUpdateSource, "Repair-ThemeScheduledTaskWindow", "theme schedule updater keeps hidden actions")
 AssertContains(foregroundSource, "return this.Restart(_hotkeyName)", "explorer Caps+Q reuses Caps+R entry")
 AssertContains(foregroundSource, "this.RestartExplorer()", "explorer restart still has dedicated path")
 AssertContains(foregroundSource, "this.LastTick := A_TickCount", "debounce clock starts after action ends")
@@ -1662,234 +1580,42 @@ AssertContains(thinkpadBacklightSource, "GetLastInputInfo", "uses GetLastInputIn
 AssertContains(thinkpadBacklightSource, "GetCursorPos", "uses GetCursorPos to filter pure mouse movement")
 AssertEqual(false, ThinkPadBacklight.IsActive, "test mode does not start backlight timer")
 findMouseSource := FileRead(A_ScriptDir "\..\features\find-mouse.ahk", "UTF-8")
-AssertContains(findMouseSource, "GetCursorPos", "shake-to-find polls cursor position")
 AssertContains(findMouseSource, "SetTimer(this.StartCallback, -1)", "shake-to-find starts after the script is idle")
-AssertContains(findMouseSource, "RequestEnlarge", "shake-to-find defers sizing out of the poll")
-AssertContains(findMouseSource, "cursor-size.cs", "shake-to-find delegates sizing to a DPI-aware helper")
+AssertContains(findMouseSource, "cursor-size.cs", "shake-to-find delegates shake detection and sizing to the DPI-aware C# helper")
 AssertContains(findMouseSource, "cursor-size.ps1", "shake-to-find documents the retired PowerShell helper")
 AssertContains(findMouseSource, "ProcessNoWindow.Run", "shake-to-find launches the helper without a console")
 AssertContains(findMouseSource, "WSAStartup", "shake-to-find initializes Winsock before connecting")
 AssertNotContains(findMouseSource, "DllCall(`"SetSystemCursor`"", "shake-to-find does not resize cursors from the DPI-unaware host")
 AssertNotContains(findMouseSource, "RegWrite", "shake-to-find does not persist cursor settings")
-AssertContains(findMouseSource, "LegMaxMs", "shake-to-find limits how long one leg may take")
-AssertContains(findMouseSource, "IdleResetMs", "shake-to-find drops stale travel after a pause")
-AssertContains(findMouseSource, "MaxSpanPx", "shake-to-find caps the arena of one streak")
-AssertContains(findMouseSource, "GetAsyncKeyState", "shake-to-find suppresses detection while a mouse button is held")
-AssertContains(findMouseSource, "static IsMouseButtonDown", "shake-to-find checks button state outside the sample loop")
-AssertContains(findMouseSource, "MinStreakSpeedPxPerMs", "shake-to-find rejects slow aim corrections over the whole gesture")
-AssertContains(findMouseSource, "MinSpanPx", "shake-to-find rejects small-amplitude jitter")
-AssertContains(findMouseSource, "MaxStreakMs", "shake-to-find bounds the whole gesture duration")
-AssertContains(findMouseSource, "WriteTriggerTrace", "shake-to-find records each trigger geometry")
-AssertContains(findMouseSource, "LastButtonUpTick", "shake-to-find notes when the last click ended")
+AssertNotContains(findMouseSource, "DllCall(`"GetCursorPos`"", "shake-to-find no longer polls GetCursorPos in AHK")
 AssertContains(findMouseSource, "ApplySocketTimeout", "shake-to-find bounds helper socket waits")
 AssertContains(findMouseSource, "ReapOrphanSizer", "shake-to-find reclaims an orphaned helper")
 AssertContains(findMouseSource, "GetCurrentProcessId", "shake-to-find hands its pid to the helper")
 AssertContains(findMouseSource, "EnsureParentMutex", "shake-to-find owns a parent liveness mutex")
 AssertContains(findMouseSource, "CreateMutexW", "shake-to-find creates the mutex as its owner")
+AssertContains(findMouseSource, "StageSizerExe", "shake-to-find stages the helper outside low-integrity repo folders")
+AssertContains(findMouseSource, "LOCALAPPDATA", "shake-to-find stages the helper under LOCALAPPDATA")
 cursorSizeSource := FileRead(A_ScriptDir "\..\features\find-mouse\cursor-size.cs", "UTF-8")
+AssertContains(cursorSizeSource, "RegisterRawInputDevices", "cursor helper uses WM_INPUT raw mouse input")
+AssertContains(cursorSizeSource, "RIDEV_INPUTSINK", "cursor helper receives raw input in background")
+AssertContains(cursorSizeSource, "GetRawInputData", "cursor helper reads relative mouse deltas from raw input")
+AssertContains(cursorSizeSource, "HID_USAGE_DIGITIZER_TOUCHPAD", "cursor helper registers Precision Touchpad HID input for multitouch suppression")
+AssertContains(cursorSizeSource, "MinFoldRatio", "cursor helper uses KDE-style fold ratio shake detection")
+AssertContains(cursorSizeSource, "ComputeTurningAngle", "cursor helper uses resampled turning angle detection")
+AssertContains(cursorSizeSource, "StartScaleAnimation", "cursor helper animates cursor size transitions smoothly")
+AssertContains(cursorSizeSource, "GetAsyncKeyState", "cursor helper suppresses detection while a mouse button is held")
+AssertContains(cursorSizeSource, "32513", "cursor helper also enlarges IBeam during shake")
+AssertContains(cursorSizeSource, "CopyIcon", "cursor helper caches loaded cursors and copies handles")
 AssertContains(cursorSizeSource, "GetProcessById", "cursor helper watches its parent process")
 AssertContains(cursorSizeSource, "StartTime", "cursor helper detects a recycled parent pid")
-AssertContains(cursorSizeSource, "SPI_SETCURSORS", "cursor helper reloads the scheme when a restore fails")
+AssertContains(cursorSizeSource, "SPI_SETCURSORS", "cursor helper restores the cursor scheme cleanly via SPI_SETCURSORS")
 AssertContains(cursorSizeSource, "ReceiveTimeout", "cursor helper survives a dead client")
 AssertContains(cursorSizeSource, "OpenMutex", "cursor helper watches the parent mutex")
-AssertEqual(3, FindMouse.ReverseCount, "shake-to-find needs three reversals")
-AssertEqual(40, FindMouse.MinDistance, "shake-to-find needs a real leg length")
-AssertEqual(320, FindMouse.LegMaxMs, "shake-to-find requires a fast leg")
-AssertEqual(500, FindMouse.IdleResetMs, "shake-to-find treats a pause as the end of a gesture")
-AssertEqual(400, FindMouse.MaxIntervalMs, "shake-to-find allows a natural shake cadence")
-AssertEqual(600, FindMouse.MaxSpanPx, "shake-to-find rejects cross-screen travel")
-AssertEqual(100, FindMouse.MinSpanPx, "shake-to-find requires a real shake amplitude")
-AssertEqual(8, FindMouse.AxisMinPx, "shake-to-find classifies the axis from the whole leg")
-AssertEqual(0.75, FindMouse.MaxNetRatio, "shake-to-find tolerates drifting toward the target")
-AssertEqual(0.5, FindMouse.MinStreakSpeedPxPerMs, "shake-to-find requires the whole gesture to be fast")
-AssertEqual(1000, FindMouse.MaxStreakMs, "shake-to-find must finish the shake quickly")
-AssertEqual(false, FindMouse.Hook != 0, "test mode does not install the mouse hook")
-savedFindMouse := {
-    enabled: FindMouse.Enabled,
-    hasAnchor: FindMouse.HasAnchor,
-    lastX: FindMouse.LastX,
-    lastY: FindMouse.LastY,
-    lastMoveTick: FindMouse.LastMoveTick,
-    legAxis: FindMouse.LegAxis,
-    legSign: FindMouse.LegSign,
-    legStartX: FindMouse.LegStartX,
-    legStartY: FindMouse.LegStartY,
-    legStartTick: FindMouse.LegStartTick,
-    legTravel: FindMouse.LegTravel,
-    legPeakX: FindMouse.LegPeakX,
-    legPeakY: FindMouse.LegPeakY,
-    streak: FindMouse.ReverseStreak,
-    lastReverseTick: FindMouse.LastReverseTick,
-    streakStartX: FindMouse.StreakStartX,
-    streakStartY: FindMouse.StreakStartY,
-    streakTravel: FindMouse.StreakTravel,
-    streakMinX: FindMouse.StreakMinX,
-    streakMinY: FindMouse.StreakMinY,
-    streakMaxX: FindMouse.StreakMaxX,
-    streakMaxY: FindMouse.StreakMaxY
-}
-try {
-    FindMouse.Enabled := false
-
-    ; 真摇动：带垂直漂移的水平甩动，两个来回必须触发。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 1000), "shake starts a fresh sample")
-    AssertEqual(false, FindMouse.Observe(110, 5, 1040), "first leg opens with a diagonal drift")
-    AssertEqual(false, FindMouse.Observe(0, 9, 1080), "the first reversal counts")
-    AssertEqual(false, FindMouse.Observe(110, 13, 1120), "the second leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 17, 1160), "the second reversal counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "two reversals are still below the threshold")
-    AssertEqual(false, FindMouse.Observe(110, 21, 1200), "the third leg opens")
-    AssertEqual(true, FindMouse.Observe(0, 25, 1240), "a deliberate two-cycle shake enlarges the pointer")
-    AssertEqual(0, FindMouse.ReverseStreak, "the trigger resets the streak for the next gesture")
-
-    ; 随意一晃：先移到 400px 外，再在旁边抖两下。净位移远大于总行程，不能触发。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 2000), "travel sample starts clean")
-    AssertEqual(false, FindMouse.Observe(300, 0, 2040), "a cross-window move opens a long leg")
-    AssertEqual(false, FindMouse.Observe(276, 0, 2080), "the first correction counts")
-    AssertEqual(false, FindMouse.Observe(380, 0, 2120), "the second correction leg opens")
-    AssertEqual(false, FindMouse.Observe(356, 0, 2160), "the second correction counts")
-    AssertEqual(false, FindMouse.Observe(460, 0, 2200), "the third correction leg opens")
-    AssertEqual(false, FindMouse.Observe(436, 0, 2240), "a move plus jitter must not enlarge")
-    AssertEqual(0, FindMouse.ReverseStreak, "the net-displacement guard clears the streak")
-
-    ; 慢速来回是日常瞄准修正，不是甩动。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 3000), "slow sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 3050), "slow leg opens")
-    AssertEqual(false, FindMouse.Observe(-10, 0, 3700), "a slow leg does not reverse")
-    AssertEqual(0, FindMouse.ReverseStreak, "a slow leg leaves the streak empty")
-
-    ; 幅度不够的抖动不算。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 4000), "nudge sample starts clean")
-    AssertEqual(false, FindMouse.Observe(10, 0, 4050), "a 10px leg is too short")
-    AssertEqual(false, FindMouse.Observe(0, 0, 4100), "a 10px return is too short")
-    AssertEqual(0, FindMouse.ReverseStreak, "short nudges never build a streak")
-
-    ; 中途停顿会清掉已攒的连击。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 5000), "pause sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 5040), "a first fast leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 5700), "a pause drops the accumulated travel")
-    AssertEqual(0, FindMouse.ReverseStreak, "stale travel cannot build a streak")
-
-    ; 跨屏平移不是找指针。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 6000), "wide sample starts clean")
-    AssertEqual(false, FindMouse.Observe(300, 0, 6040), "a long sweep opens a leg")
-    AssertEqual(false, FindMouse.Observe(0, 0, 6080), "a sweep back reverses once")
-    AssertEqual(false, FindMouse.Observe(700, 0, 6120), "cross-screen travel abandons the streak")
-    AssertEqual(0, FindMouse.ReverseStreak, "a streak cannot span the whole desktop")
-
-    ; 竖直甩动同样有效：轴不是写死的。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 7000), "vertical sample starts clean")
-    AssertEqual(false, FindMouse.Observe(6, 120, 7040), "vertical leg opens")
-    AssertEqual(false, FindMouse.Observe(12, -6, 7080), "vertical reversal one")
-    AssertEqual(false, FindMouse.Observe(18, 120, 7120), "vertical leg two opens")
-    AssertEqual(false, FindMouse.Observe(24, -6, 7160), "vertical reversal two")
-    AssertEqual(false, FindMouse.Observe(30, 120, 7200), "vertical leg three opens")
-    AssertEqual(true, FindMouse.Observe(36, -6, 7240), "a vertical shake also triggers")
-
-    ; 直线快摇：峰值在两次采样之间被跳过，回程首点已离峰值 20px，
-    ; 60px 腿的回摆按峰值算只剩 60+20，按 0.6 折算 30px 门槛仍可满足。
-    ; 峰值补偿缺失时（按足额 30px 判），这里只回摆 30px 起步会被吞掉一次反向。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 8000), "fast straight sample starts clean")
-    AssertEqual(false, FindMouse.Observe(110, 0, 8032), "a fast leg opens without the far peak being sampled")
-    AssertEqual(false, FindMouse.Observe(10, 2, 8064), "the return leg counts despite the skipped peak")
-    AssertEqual(1, FindMouse.ReverseStreak, "peak overshoot does not swallow the first reversal")
-    AssertEqual(false, FindMouse.Observe(120, 0, 8096), "the second leg opens")
-    AssertEqual(false, FindMouse.Observe(20, 2, 8128), "the second reversal counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "two reversals survive fast straight shaking")
-    AssertEqual(false, FindMouse.Observe(130, 0, 8160), "the third leg opens")
-    AssertEqual(true, FindMouse.Observe(30, 2, 8192), "a fast straight shake triggers")
-
-    ; 小幅度快速抖动（手抖/触摸板漂移/犹豫微调）：三次反向都能凑够，
-    ; 但峰峰值只有 40px，必须被幅度下限拦下——这是"正常使用中变大"的回归用例。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 13000), "small jitter sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 13032), "a small fast leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 13064), "small jitter reversal one counts")
-    AssertEqual(false, FindMouse.Observe(40, 0, 13096), "small jitter leg two opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 13128), "small jitter reversal two counts")
-    AssertEqual(false, FindMouse.Observe(40, 0, 13160), "small jitter leg three opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 13192), "small fast jitter must not enlarge")
-    AssertEqual(0, FindMouse.ReverseStreak, "the amplitude floor clears the small jitter streak")
-
-    ; 摇动前正常移动过 550px，不该把包围盒预算吃光。旧实现里边界从上次采样
-    ; 起算，0..620 直接超窗清空连击；现在只量本次摇动的 400..620。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 9000), "pre-travel sample starts clean")
-    AssertEqual(false, FindMouse.Observe(300, 0, 9040), "ordinary move toward the target")
-    AssertEqual(false, FindMouse.Observe(550, 0, 9080), "the move ends where the shake begins")
-    AssertEqual(false, FindMouse.Observe(520, 0, 9120), "the shake opens at the target")
-    AssertEqual(false, FindMouse.Observe(450, 0, 9160), "the shake swings past the target")
-    AssertEqual(false, FindMouse.Observe(400, 0, 9200), "the shake reaches its left end")
-    AssertEqual(false, FindMouse.Observe(430, 0, 9240), "first reversal after a long pre-move")
-    AssertEqual(false, FindMouse.Observe(500, 0, 9280), "the swing returns right")
-    AssertEqual(false, FindMouse.Observe(560, 0, 9320), "the swing keeps going right")
-    AssertEqual(false, FindMouse.Observe(620, 0, 9360), "the shake reaches its right end")
-    AssertEqual(true, FindMouse.Observe(590, 0, 9400), "a shake after ordinary travel still enlarges")
-
-    ; 同样的 40px 幅度，慢慢来回（窗口均速 200 px/s < 500 px/s）：每次反向
-    ; 都能攒上（折返减速不再连坐），但整窗速度闸门在触发评估时拦下。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 11000), "hesitant sample starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 11100), "a hesitant forward leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 11250), "a slow reversal still counts")
-    AssertEqual(1, FindMouse.ReverseStreak, "the window gate has not fired yet")
-    AssertEqual(false, FindMouse.Observe(40, 0, 11400), "the hesitant leg two opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 11550), "the hesitant reversal two counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "two slow reversals build a streak")
-    AssertEqual(false, FindMouse.Observe(40, 0, 11700), "the hesitant leg three opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 11850), "a slow gesture must not enlarge")
-    AssertEqual(0, FindMouse.ReverseStreak, "the window speed gate clears the slow streak")
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 12000), "fast small shake starts clean")
-    AssertEqual(false, FindMouse.Observe(40, 0, 12040), "a fast forward leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 12080), "a fast return counts as a reversal")
-    AssertEqual(1, FindMouse.ReverseStreak, "a fast 40px leg still counts")
-
-    ; 真摇动里折返点必然减速：一条慢折返腿（150px 走了 320ms）不能把整个
-    ; 连击清零——速度判据必须按整个手势窗口算，不按单腿算。
-    FindMouse.ResetMotion()
-    AssertEqual(false, FindMouse.Observe(0, 0, 14000), "turn-decel sample starts clean")
-    AssertEqual(false, FindMouse.Observe(150, 0, 14040), "a fast outbound leg opens")
-    AssertEqual(false, FindMouse.Observe(0, 0, 14360), "a slow turn-around leg completes")
-    AssertEqual(1, FindMouse.ReverseStreak, "a slow turn-around leg still counts as a reversal")
-    AssertEqual(false, FindMouse.Observe(150, 0, 14400), "the swing back is fast")
-    AssertEqual(false, FindMouse.Observe(0, 0, 14440), "the second reversal counts")
-    AssertEqual(2, FindMouse.ReverseStreak, "the streak survives a decelerated turn")
-    AssertEqual(false, FindMouse.Observe(60, 0, 14480), "the third leg opens")
-    AssertEqual(true, FindMouse.Observe(0, 0, 14520), "a shake with one slow turn still triggers")
-} finally {
-    FindMouse.Enabled := savedFindMouse.enabled
-    FindMouse.HasAnchor := savedFindMouse.hasAnchor
-    FindMouse.LastX := savedFindMouse.lastX
-    FindMouse.LastY := savedFindMouse.lastY
-    FindMouse.LastMoveTick := savedFindMouse.lastMoveTick
-    FindMouse.LegAxis := savedFindMouse.legAxis
-    FindMouse.LegSign := savedFindMouse.legSign
-    FindMouse.LegStartX := savedFindMouse.legStartX
-    FindMouse.LegStartY := savedFindMouse.legStartY
-    FindMouse.LegStartTick := savedFindMouse.legStartTick
-    FindMouse.LegTravel := savedFindMouse.legTravel
-    FindMouse.LegPeakX := savedFindMouse.legPeakX
-    FindMouse.LegPeakY := savedFindMouse.legPeakY
-    FindMouse.ReverseStreak := savedFindMouse.streak
-    FindMouse.LastReverseTick := savedFindMouse.lastReverseTick
-    FindMouse.StreakStartX := savedFindMouse.streakStartX
-    FindMouse.StreakStartY := savedFindMouse.streakStartY
-    FindMouse.StreakTravel := savedFindMouse.streakTravel
-    FindMouse.StreakMinX := savedFindMouse.streakMinX
-    FindMouse.StreakMinY := savedFindMouse.streakMinY
-    FindMouse.StreakMaxX := savedFindMouse.streakMaxX
-    FindMouse.StreakMaxY := savedFindMouse.streakMaxY
-FindMouse.StreakMaxY := savedFindMouse.streakMaxY
-FindMouse.LastMoveTick := savedFindMouse.lastMoveTick
+AssertContains(cursorSizeSource, "--self-test", "cursor helper exposes an offline ShakeDetector self-test")
+AssertEqual(false, FindMouse.Hook != 0, "test mode does not launch the mouse helper")
+if FileExist(FindMouse.SizerExe()) {
+    selfTestExit := ProcessNoWindow.RunWait(Format('"{1}" --self-test', FindMouse.SizerExe()), "", 10000)
+    AssertEqual(0, selfTestExit, "C# ShakeDetector self-test passes")
 }
 AssertContains(dotfilesSource, "FileSetAttrib `"+H`"", "dotfiles hide by setting Hidden")
 AssertContains(dotfilesSource, "FileSetAttrib `"-H`"", "dotfiles restore by clearing Hidden")

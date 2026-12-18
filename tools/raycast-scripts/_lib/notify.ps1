@@ -81,6 +81,35 @@ function Start-ToolboxNotifyProcess
   return ($exitCode -eq 0)
 }
 
+function Get-ToolboxNotifyMode
+{
+  if (Get-Command -Name Get-ToolboxRaycastNotifyMode -ErrorAction SilentlyContinue)
+  {
+    return Get-ToolboxRaycastNotifyMode
+  }
+  return 'success'
+}
+
+function Show-ToolboxSuccessToast
+{
+  param(
+    [string] $Title = 'Lat3ncy Toolbox',
+    [string] $Message = ''
+  )
+  if ((Get-ToolboxNotifyMode) -cne 'success') { return $false }
+  return Show-SystemToast -Title $Title -Message $Message
+}
+
+function Show-ToolboxFailureToast
+{
+  param(
+    [string] $Title = 'Lat3ncy Toolbox',
+    [string] $Message = ''
+  )
+  if ((Get-ToolboxNotifyMode) -ceq 'silent') { return $false }
+  return Show-SystemToast -Title $Title -Message $Message
+}
+
 function Show-SystemToast
 {
   param(
@@ -94,6 +123,14 @@ function Show-SystemToast
     if (-not $repositoryRoot)
     {
       return $false
+    }
+    $cliExe = Join-Path $repositoryRoot 'out\toolbox-cli.exe'
+    if (Test-Path -LiteralPath $cliExe -PathType Leaf)
+    {
+      if (Start-ToolboxNotifyProcess -FilePath $cliExe -Arguments @('toast', '--title', $Title, '--message', $Message))
+      {
+        return $true
+      }
     }
     $toastScript = Join-Path $repositoryRoot 'shared\notify\toast.ps1'
     if (-not (Test-Path -LiteralPath $toastScript -PathType Leaf))

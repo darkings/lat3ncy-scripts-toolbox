@@ -29,6 +29,8 @@ class SettingsIntegrationTests(unittest.TestCase):
             replacement = patch.object(obj, 'REPO', self.repo); replacement.start(); self.addCleanup(replacement.stop)
         replacement = patch.object(credentials, 'environment_present', return_value=False)
         replacement.start(); self.addCleanup(replacement.stop)
+        vault_patch = patch.dict(os.environ, {'LAT3NCY_CREDENTIAL_VAULT': str(self.repo / 'vault.dpapi')})
+        vault_patch.start(); self.addCleanup(vault_patch.stop)
         (self.repo / 'ahk').mkdir(); shutil.copy(Path(__file__).resolve().parents[2] / 'ahk/shortcuts.ahk', self.repo / 'ahk')
 
     def test_section_defaults_preserve_other_page_and_do_not_pin_defaults(self):
@@ -62,6 +64,13 @@ class SettingsIntegrationTests(unittest.TestCase):
         self.assertTrue(credentials.snapshot()['providers'][0]['fields'][1]['configured'])
         cleared = credentials.save('tencent', {}, credentials.snapshot()['revision'], clear=True)
         self.assertTrue(all(not f['configured'] for f in cleared['providers'][0]['fields']))
+        if os.name == 'nt' and getattr(credentials, 'dpapi_vault', None) is not None:
+            credentials.dpapi_vault.save_all({'tencent.secret_id': 'VAULT_ID', 'tencent.secret_key': 'VAULT_KEY'})
+            snap = credentials.snapshot()
+            self.assertEqual(['dpapi', 'dpapi'], [f['source'] for f in snap['providers'][0]['fields']])
+            self.assertTrue(all(f['configured'] for f in snap['providers'][0]['fields']))
+            cleared_vault = credentials.save('tencent', {}, snap['revision'], clear=True)
+            self.assertTrue(all(not f['configured'] for f in cleared_vault['providers'][0]['fields']))
 
     def test_credential_replacement_is_protected_before_secret_bytes_are_written(self):
         observed=[]
@@ -127,6 +136,14 @@ foreach($bad in @('unknown','power,power','power,theme,../../other','')) {
 $r.actions='power';$rejected=$false
 try{Assert-SettingsReloadRequest $r ('a'*32) 1200 | Out-Null}catch{$rejected=$true}
 if(-not $rejected){throw 'stale request accepted'}
+# Type checks must not be short-circuited by a 32-bit created_unix (operator precedence).
+$r.actions=123;$rejected=$false
+try{Assert-SettingsReloadRequest $r ('a'*32) 1001 | Out-Null}catch{$rejected=$true}
+if(-not $rejected){throw 'numeric actions accepted'}
+$r.actions='power';$r.owner_ticks=123456789012345678;$rejected=$false
+try{Assert-SettingsReloadRequest $r ('a'*32) 1001 | Out-Null}catch{$rejected=$true}
+if(-not $rejected){throw 'numeric owner ticks accepted'}
+$r.owner_ticks='123456789012345678'
 $r | Add-Member -NotePropertyName command -NotePropertyValue ignored
 $rejected=$false
 try{Assert-SettingsReloadRequest $r ('a'*32) 1001 | Out-Null}catch{$rejected=$true}
@@ -153,5 +170,46 @@ Write-Output 'PASS: fixed reload request and task ownership validation; no task 
         self.assertNotEqual(0,result.returncode); self.assertNotIn('FIXED_PRIVATE',result.stdout+result.stderr)
         self.assertEqual('credentials_not_saved',json.loads(result.stdout)['code'])
 
+
+    def test_credential_cli_reports_fixed_validation_codes(self):
+        tools=self.repo/'tools'; tools.mkdir(exist_ok=True)
+        for name in ('toolbox_configuration.py','configuration_schema.py','toolbox_preferences.py','toolbox_credentials.py'):
+            shutil.copy(Path(__file__).resolve().parents[1]/name,tools/name)
+        request=json.dumps({'provider':'tencent','changes':{'secret_id':'FIXED_PRIVATE_ID'},'revision':credentials.snapshot()['revision']})
+        result=subprocess.run([sys.executable,'-I','-S',str(tools/'toolbox_credentials.py'),'--apply'],input=request,text=True,capture_output=True)
+        self.assertEqual(1,result.returncode)
+        self.assertEqual('invalid_credentials_pair',json.loads(result.stdout)['code'])
+        self.assertNotIn('FIXED_PRIVATE',result.stdout+result.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell validation')
+    def test_duplicate_worker_without_lease_leaves_running_result_intact(self):
+        import ctypes, hashlib
+        settings=self.repo/'tools/settings'; settings.mkdir(parents=True)
+        for name in ('ReloadSupport.ps1','Reload-Settings.ps1'):
+            shutil.copy(Path(__file__).resolve().parents[1]/'settings'/name,settings/name)
+        (self.repo/'tools/ToolboxControls.ps1').write_text('function Test-ToolboxModuleEnabled {return $true}',encoding='ascii')
+        request_id='a'*32
+        reload.write('request',{'version':1,'id':request_id,'actions':'power','owner_pid':123,
+                                'owner_ticks':'123456789012345678','created_unix':int(__import__('time').time()),
+                                'power_revision':'b'*64})
+        reload.write('result',{'id':request_id,'status':'running','worker_pid':12345,'worker_ticks':'123456789012345678'})
+        before=reload.state_path('result').read_bytes()
+        # Hold the same per-checkout lease the worker uses; a duplicate launch must not
+        # overwrite the running marker with a synthesized completion.
+        scope=hashlib.sha256(str(self.repo).lower().encode('utf-8')).hexdigest().upper()
+        kernel32=ctypes.WinDLL('kernel32',use_last_error=True)
+        kernel32.CreateMutexW.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype=ctypes.c_void_p
+        kernel32.ReleaseMutex.argtypes=[ctypes.c_void_p]; kernel32.ReleaseMutex.restype=ctypes.c_int
+        kernel32.CloseHandle.argtypes=[ctypes.c_void_p]; kernel32.CloseHandle.restype=ctypes.c_int
+        handle=kernel32.CreateMutexW(None,1,'Local\\lat3ncy-settings-reload-'+scope)
+        self.assertTrue(int(handle or 0))
+        try:
+            result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',
+                str(settings/'Reload-Settings.ps1'),'-RequestId',request_id],capture_output=True,text=True,timeout=180)
+        finally:
+            kernel32.ReleaseMutex(handle); kernel32.CloseHandle(handle)
+        self.assertEqual(1,result.returncode,result.stdout+result.stderr)
+        self.assertEqual(before,reload.state_path('result').read_bytes())
 
 if __name__=='__main__': unittest.main()

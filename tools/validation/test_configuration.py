@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -47,7 +48,7 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertEqual(value, config.entries(config.module_path(module).read_text('utf-8-sig'), module)[0][key])
                     config.save(module, {key: original}, saved['revision'])
                     count += 1
-        self.assertEqual(125, count)
+        self.assertEqual(137, count)
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -260,18 +261,17 @@ except c.ConfigurationError as e:print(str(e))
         source = Path(config.__file__).parent
         for name in ('PowerPolicy.ps1', 'PowerPolicy.Core.ps1', 'PowerPolicy.Identity.ps1'):
             shutil.copyfile(source / 'power-policy' / name, self.repo / 'tools/power-policy' / name)
-        shutil.copyfile(source / 'theme-scheduler/ThemeUtils.ps1', self.repo / 'tools/theme-scheduler/ThemeUtils.ps1')
         shutil.copyfile(source / 'ToolboxControls.ps1', self.repo / 'tools/ToolboxControls.ps1')
         config.save('power', {'general.interval_seconds': 7, 'power.dc_standby_seconds': 2345}, config.snapshot('power')['revision'])
         config.save('theme', {'schedule.fixed_light_time': '08:32', 'wallpaper.directory': r'C:\fixed path\图片'}, config.snapshot('theme')['revision'])
+        saved_theme = tomllib.loads((self.repo / 'tools/theme-scheduler/config.toml').read_text(encoding='utf-8-sig'))
+        self.assertEqual('08:32', saved_theme['schedule']['fixed_light_time'])
+        self.assertEqual(r'C:\fixed path\图片', saved_theme['wallpaper']['directory'])
         script = self.root / 'read-only-consumers.ps1'
         script.write_text('''param([string]$Repo)
 $ErrorActionPreference='Stop'
 . (Join-Path $Repo 'tools/power-policy/PowerPolicy.ps1') -LibraryOnly
 if($IntervalSeconds -ne 7 -or $DcStandbySeconds -ne 2345){throw 'power_config_mismatch'}
-. (Join-Path $Repo 'tools/theme-scheduler/ThemeUtils.ps1')
-$theme=Get-ThemeConfig
-if($theme.schedule.fixed_light_time -ne '08:32' -or $theme.wallpaper.directory -ne 'C:\\fixed path\\图片'){throw 'theme_config_mismatch'}
 Write-Output 'read_only_consumers_ok'
 ''', encoding='utf-8-sig')
         environment = os.environ.copy()

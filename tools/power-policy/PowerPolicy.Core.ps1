@@ -388,8 +388,15 @@ function Install-PowerPolicyTasks {
         if (Test-Path -LiteralPath $script:StatusFile) {
             try {
                 $status=Get-Content -LiteralPath $script:StatusFile -Raw | ConvertFrom-Json
-                if ($status.version -eq 2 -and [DateTime]$status.updatedUtc -gt $startedUtc -and
-                    (Get-Process -Id $status.pid -ErrorAction SilentlyContinue)) { $ready=$true; break }
+                $updatedUtc = if ($status.updatedUtc -is [DateTime]) { $status.updatedUtc.ToUniversalTime() }
+                    elseif ($status.updatedUtc -is [DateTimeOffset]) { $status.updatedUtc.UtcDateTime }
+                    else { [DateTimeOffset]::Parse([string]$status.updatedUtc, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
+                $proc = Get-Process -Id $status.pid -ErrorAction SilentlyContinue
+                try {
+                    if ($status.version -eq 2 -and $updatedUtc -gt $startedUtc -and $proc) { $ready=$true; break }
+                } finally {
+                    if ($proc) { $proc.Dispose() }
+                }
             } catch {}
         }
     }

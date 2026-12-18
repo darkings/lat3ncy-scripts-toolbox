@@ -158,6 +158,8 @@ def install_windows_shutdown_watch(on_shutdown: Any) -> None:
 
         wc = WndClass()
         wc.lpfnWndProc = wndproc
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
         wc.hInstance = kernel32.GetModuleHandleW(None)
         wc.lpszClassName = f"lat3ncy-ambient-shutdown-{os.getpid()}"
         atom = user32.RegisterClassW(ctypes.byref(wc))
@@ -436,6 +438,63 @@ def _capture_error_hint(exc: BaseException) -> str:
     return text
 
 
+class WindowsCaptureBackend(CaptureBase):
+    """Event-driven WinRT Windows.Graphics.Capture backend via Rust `windows-capture` package."""
+
+    def __init__(self, monitor: int = 1, sample_step: int = 8) -> None:
+        from windows_capture import Frame, InternalCaptureControl, WindowsCapture  # type: ignore[import-not-found]
+
+        self._step = max(1, sample_step)
+        self._lock = threading.Lock()
+        self._latest: np.ndarray | None = None
+        self._ready = threading.Event()
+        self._control: Any = None
+        self._closed = False
+
+        capture = WindowsCapture(
+            cursor_capture=False,
+            draw_border=False,
+            monitor_index=max(1, monitor),
+        )
+
+        @capture.event
+        def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl) -> None:
+            self._control = capture_control
+            if self._closed:
+                capture_control.stop()
+                return
+            arr = np.asarray(frame.frame_buffer)
+            if arr.ndim == 3 and arr.shape[2] >= 3:
+                # BGRA -> RGB with stride downsampling
+                sampled = arr[:: self._step, :: self._step, 2::-1].copy()
+                with self._lock:
+                    self._latest = sampled
+                self._ready.set()
+
+        @capture.event
+        def on_closed() -> None:
+            self._closed = True
+
+        self._thread = threading.Thread(target=capture.start, name="ambient-wgc", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(timeout=3.0):
+            self.stop()
+            raise RuntimeError("windows-capture timed out waiting for first frame")
+
+    def grab(self) -> np.ndarray | None:
+        with self._lock:
+            return None if self._latest is None else self._latest.copy()
+
+    def stop(self) -> None:
+        self._closed = True
+        ctrl = self._control
+        if ctrl is not None:
+            try:
+                ctrl.stop()
+            except Exception:
+                pass
+
+
 def create_capture(cfg: dict[str, Any]) -> tuple[CaptureBase, str]:
     cap_cfg = _section(cfg, "capture")
     backend = str(cap_cfg.get("backend", "mss")).strip().lower() or "mss"
@@ -446,13 +505,20 @@ def create_capture(cfg: dict[str, Any]) -> tuple[CaptureBase, str]:
     region_raw = cap_cfg.get("region", "")
     region = str(region_raw).strip() or None
     if backend == "auto":
-        order = ["mss", "pil", "dxcam"]
+        order = ["windows_capture", "mss", "pil", "dxcam"]
     else:
         order = [backend]
     last_err: BaseException | None = None
     for name in order:
         cap: CaptureBase | None = None
         try:
+            if name in ("windows_capture", "wgc"):
+                cap = WindowsCaptureBackend(monitor=mon, sample_step=sample_step)
+                frame = cap.grab()
+                if frame is None:
+                    raise RuntimeError("windows-capture grab returned None")
+                print(f"[capture] backend=windows_capture {frame.shape} step={sample_step} ok")
+                return cap, "windows_capture"
             if name == "dxcam":
                 cap = DxcamCapture(w=w, h=h, monitor=max(0, mon - 1))
                 cap.start(fps=_as_int(cap_cfg.get("fps_active", 8), 8))
@@ -782,14 +848,20 @@ class OpenRGBWrap:
 
 
 def _resolve_hi75_exe(raw: Any) -> Path | None:
-    """config.exe 相对 tools/rgb；空字符串表示本进程直接 HID。"""
+    """config.exe 仅允许 tools/rgb 下的相对路径；空字符串表示本进程直接 HID。"""
     text = str(raw or "").strip()
     if not text:
         return None
-    path = Path(text)
-    if not path.is_absolute():
-        path = ROOT / path
-    return path.resolve()
+    candidate = Path(text)
+    if candidate.is_absolute() or text.startswith(("\\", "/")) or ":" in text or ".." in candidate.parts:
+        raise ValueError(f"hi75.exe 仅允许工具目录内相对路径: {text}")
+    resolved = (ROOT / candidate).resolve()
+    root_resolved = ROOT.resolve()
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"hi75.exe 超出工具目录边界: {text}") from exc
+    return resolved
 
 
 class Hi75Wrap:
@@ -1494,16 +1566,22 @@ def _run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, handle_sig)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, handle_sig)
+    io_lock = threading.Lock()
+
     def request_shutdown() -> None:
         nonlocal should_run
+        should_run = False
         try:
-            push_lights_off(openrgb, hi75)
+            with io_lock:
+                push_lights_off(openrgb, hi75)
         except Exception as exc:
             print(f"[ambient] shutdown off fail {exc}")
-        should_run = False
 
     if not args.dry_run:
         install_windows_shutdown_watch(request_shutdown)
+
+    last_control_check = 0.0
+    rgb_module_on = True
 
     try:
         while should_run:
@@ -1513,14 +1591,18 @@ def _run(args: argparse.Namespace) -> int:
             if args.time and (time.monotonic() - start) > args.time:
                 break
             t0 = time.monotonic()
-            disabled_now = lights_are_disabled() or not module_enabled('rgb')
+            if t0 - last_control_check >= 1.0:
+                rgb_module_on = module_enabled('rgb')
+                last_control_check = t0
+            disabled_now = lights_are_disabled() or not rgb_module_on
             if disabled_now != lights_disabled:
                 lights_disabled = disabled_now
                 if lights_disabled:
                     print("[ambient] lights off (flag)")
                     if not args.dry_run:
-                        if push_lights_off(openrgb, hi75):
-                            pushes += 1
+                        with io_lock:
+                            if push_lights_off(openrgb, hi75):
+                                pushes += 1
                     last_rgb = None
                 else:
                     print("[ambient] lights on (flag)")

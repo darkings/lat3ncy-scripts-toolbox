@@ -16,7 +16,7 @@ if(-not(Test-ToolboxRaycastCommandEnabled -Command 'screenshot')){exit 0}
 trap {
   if($session -and $repositoryRoot){try{Set-ToolboxCaptureResult $repositoryRoot Screenshot $session.id failed launch_failed}catch{}}
   $cmdName = if ($MyInvocation.MyCommand.Name) { $MyInvocation.MyCommand.Name } else { "Raycast 脚本" }
-  Show-SystemToast -Title "× $cmdName 执行失败" -Message $_.Exception.Message | Out-Null
+  Show-ToolboxFailureToast -Title "× $cmdName 执行失败" -Message $_.Exception.Message | Out-Null
   exit 1
 }
 
@@ -62,14 +62,13 @@ public static class SystemHotkeySim {
 $repositoryRoot=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $options=Get-ToolboxCaptureOptions -Mode Screenshot -Repo $repositoryRoot
 if(-not $options.Enabled){exit 0}
-$session=New-ToolboxCaptureSession -Mode Screenshot -Options $options -Repo $repositoryRoot
 
-# 先记下本地时间，再出框，后台用它排除旧文件。
-
-
+# 先记下 UTC 时间并立即弹出系统截图框，避免会话落盘与 watcher 进程启动挡在框选前面。
+$startedUtc=[DateTime]::UtcNow
 if (-not (Invoke-ScreenClip)) {
   Invoke-WinShiftS
 }
 
-if($options.CopyToClipboard -or $options.ExtraDirectory){Start-ToolboxCaptureWatcher -Repo $repositoryRoot -Mode Screenshot -SessionId $session.id}
+$session=New-ToolboxCaptureSession -Mode Screenshot -Options $options -Repo $repositoryRoot -StartedUtc $startedUtc
+if($options.CopyToClipboard -or $options.ExtraDirectory -or ($options.AfterAction -and $options.AfterAction -ne 'none')){Start-ToolboxCaptureWatcher -Repo $repositoryRoot -Mode Screenshot -SessionId $session.id}
 exit 0

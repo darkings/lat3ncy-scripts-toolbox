@@ -1,5 +1,12 @@
 # Fixed settings reload validation helpers. No commands are accepted from state.
-Set-StrictMode -Version Latest
+function ConvertTo-SettingsReloadUtcDateTime {
+    param($Value)
+    if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+    if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+    $text = [string]$Value
+    if ($text -notmatch '(?:Z|[+-]\d\d:\d\d)$') { throw 'reload-timestamp' }
+    return [DateTimeOffset]::Parse($text, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
 function Read-SettingsReloadJson {
     param([string]$Path,[int]$Limit=8192)
     if ((Get-Item -LiteralPath $Path -ErrorAction Stop).Length -gt $Limit) { throw 'reload-state-size' }
@@ -12,8 +19,8 @@ function Get-SettingsRecordingState {
     try{
         $session=Read-SettingsReloadJson $path 16384
         if($session.version -ne 1 -or $session.mode -cne 'Record' -or $session.id -cnotmatch '^[0-9a-f]{32}$'){return 'unknown'}
-        if($session.deadlineUtc -notmatch '(?:Z|[+-]\d\d:\d\d)$'){return 'unknown'}
-        if($Now -ge [DateTimeOffset]::Parse($session.deadlineUtc).ToUnixTimeSeconds()){return 'idle'}
+        $deadlineUtc = ConvertTo-SettingsReloadUtcDateTime $session.deadlineUtc
+        if($Now -ge ([DateTimeOffset]$deadlineUtc).ToUnixTimeSeconds()){return 'idle'}
         $resultPath=Join-Path $Repo '.toolbox-state\capture-result-record.json'
         if(Test-Path -LiteralPath $resultPath){
             $result=Read-SettingsReloadJson $resultPath
@@ -26,7 +33,8 @@ function Get-SettingsRecordingState {
 function Assert-SettingsReloadRequest {
     param($Request, [string]$RequestId, [long]$Now)
     if ($RequestId -cnotmatch '^[0-9a-f]{32}$' -or $Request.id -isnot [string] -or $Request.id -cne $RequestId -or $Request.version -isnot [int] -or $Request.version -ne 1) { throw 'reload-id' }
-    if ($Request.actions -isnot [string] -or $Request.owner_ticks -isnot [string] -or $Request.created_unix -isnot [long] -and $Request.created_unix -isnot [int]) { throw 'reload-type' }
+    # -or and -and share a precedence level and bind left to right; group the integer pair.
+    if ($Request.actions -isnot [string] -or $Request.owner_ticks -isnot [string] -or ($Request.created_unix -isnot [long] -and $Request.created_unix -isnot [int])) { throw 'reload-type' }
     $actions = @(([string]$Request.actions).Split(','))
     if ($actions.Count -lt 1 -or $actions.Count -gt 3 -or @($actions | Select-Object -Unique).Count -ne $actions.Count) { throw 'reload-actions' }
     $allowed = @('version','id','actions','owner_pid','owner_ticks','created_unix')

@@ -67,7 +67,7 @@ class ToolboxControls {
                     if value != "*$CapsLock"
                         throw Error("caps-base-fixed")
                 } else if StrLen(value) > 80 || !RegExMatch(value,
-                    "i)^(?:~?CapsLock\s*&\s*)?[~$]*[!^+#]*(?:[a-z0-9.,/;=\[\]-]|F(?:[1-9]|1\d|2[0-4])|sc[0-9a-f]{3}|vk[0-9a-f]{2}|Tab|Space|Enter|Esc|Escape|Backspace|Delete|Insert|Home|End|PgUp|PgDn|Up|Down|Left|Right|AppsKey|PrintScreen|Pause|ScrollLock|NumLock|Numpad(?:[0-9]|Add|Sub|Mult|Div|Dot|Enter))$")
+                    "i)^(?:~?CapsLock\s*&\s*|[~$]*[!^+#]*)(?:[a-z0-9.,/;=\[\]-]|F(?:[1-9]|1\d|2[0-4])|sc[0-9a-f]{3}|vk[0-9a-f]{2}|Tab|Space|Enter|Esc|Escape|Backspace|Delete|Insert|Home|End|PgUp|PgDn|Up|Down|Left|Right|AppsKey|PrintScreen|Pause|ScrollLock|NumLock|Numpad(?:[0-9]|Add|Sub|Mult|Div|Dot|Enter))$")
                     throw Error("controls-binding")
                 result[key] := value
             }
@@ -156,9 +156,17 @@ class ToolboxControls {
             if text = this.LastText
                 return
             candidate := this.Parse(text)
+            previousActive := this.Active
             this.Active := candidate
-            this.LastText := text
             applied := HotkeyRouter.Rebind()
+            if !applied {
+                ; Rebind rolled back hotkeys: preserve previous binding_* entries so memory stays consistent.
+                for key, val in previousActive {
+                    if (SubStr(key, 1, 8) = "binding_")
+                        this.Active[key] := val
+                }
+            }
+            this.LastText := text
             this.ApplyResidents()
             this.Log(applied ? "applied" : "bindings-retained")
         } catch {

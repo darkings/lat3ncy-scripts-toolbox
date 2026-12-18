@@ -107,21 +107,58 @@ class ToggleDotfiles {
         } catch {
         }
 
+        activeTab := 0
+        try activeTab := ControlGetHwnd("ShellTabWindowClass1", hwnd)
+
         try {
+            fallbackPath := ""
             for window in ComObject("Shell.Application").Windows {
                 try {
                     if (Integer(window.hwnd) != Integer(hwnd))
                         continue
                     path := this.NormalizeDir(window.Document.Folder.Self.Path)
-                    if (this.IsFilesystemPath(path) && DirExist(path))
+                    if !(this.IsFilesystemPath(path) && DirExist(path))
+                        continue
+                    if !activeTab
                         return path
-                    return ""
+                    if (fallbackPath = "")
+                        fallbackPath := path
+                    ; Windows 11 多标签页资源管理器：匹配活动 ShellTabWindowClass HWND。
+                    if (this.GetShellWindowTabHwnd(window) = activeTab)
+                        return path
                 } catch {
                 }
             }
+            return fallbackPath
         } catch {
         }
         return ""
+    }
+
+    static GetShellWindowTabHwnd(window) {
+        try {
+            isp := ComObjQuery(window, "{6D5140C1-7436-11CE-8034-00AA006009FA}") ; IID_IServiceProvider
+            if !isp
+                return 0
+            ; SID_STopLevelBrowser = {4C96BE40-915C-11CF-99D3-00AA004AE837}, IID_IShellBrowser = {000214E2-0000-0000-C000-000000000046}
+            sid := Buffer(16), iid := Buffer(16)
+            DllCall("Ole32\CLSIDFromString", "WStr", "{4C96BE40-915C-11CF-99D3-00AA004AE837}", "Ptr", sid)
+            DllCall("Ole32\CLSIDFromString", "WStr", "{000214E2-0000-0000-C000-000000000046}", "Ptr", iid)
+            shellBrowser := 0
+            hr := ComCall(3, isp, "Ptr", sid, "Ptr", iid, "Ptr*", &shellBrowser)
+            if (hr != 0 || !shellBrowser)
+                return 0
+            tabHwnd := 0
+            try {
+                ; IShellBrowser::GetWindow is vtable index 3
+                ComCall(3, shellBrowser, "Ptr*", &tabHwnd)
+            } finally {
+                ObjRelease(shellBrowser)
+            }
+            return Integer(tabHwnd)
+        } catch {
+            return 0
+        }
     }
 
     ; 收集当前目录顶层点文件。hiddenOnly=true 只要已隐藏的，否则只要还能藏的。
@@ -201,6 +238,7 @@ class ToggleDotfiles {
             return 0
 
         restored := 0
+        failed := []
         for name in names {
             path := this.JoinDir(dir, name)
             if !FileExist(path)
@@ -209,9 +247,13 @@ class ToggleDotfiles {
                 FileSetAttrib "-H", path
                 restored += 1
             } catch {
+                failed.Push(name)
             }
         }
-        this.ClearNames(dir)
+        if (failed.Length > 0)
+            this.SaveState(dir, failed)
+        else
+            this.ClearNames(dir)
         return restored
     }
 

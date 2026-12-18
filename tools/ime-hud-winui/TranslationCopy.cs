@@ -17,7 +17,8 @@ internal static class TranslationCopy
     {
         None,
         Source,
-        Result
+        Result,
+        Both
     }
 
     public readonly struct Outcome
@@ -40,6 +41,9 @@ internal static class TranslationCopy
         {
             Target.Source => From(source.Ok, source.Text, Target.Source),
             Target.Result => From(result.Ok, result.Text, Target.Result),
+            Target.Both => From(source.Ok && result.Ok,
+                source.Ok && result.Ok ? Lat3ncyToolbox.Core.Translate.TranslationHistoryService.FormatBilingualPlain(source.Text, result.Text) : "",
+                Target.Both),
             _ => Fail(Target.None, "unspecified")
         };
     }
@@ -52,6 +56,7 @@ internal static class TranslationCopy
         {
             "source" or "text" or "original" or "src" => Target.Source,
             "result" or "translation" or "dst" or "output" => Target.Result,
+            "both" or "bilingual" or "pair" => Target.Both,
             _ => null
         };
     }
@@ -60,6 +65,7 @@ internal static class TranslationCopy
     {
         Target.Source => "source",
         Target.Result => "result",
+        Target.Both => "both",
         _ => "none"
     };
 

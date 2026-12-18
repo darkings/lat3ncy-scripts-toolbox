@@ -108,6 +108,31 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("clipboard unavailable", notify.call_args.args[1])
         self.assertTrue(result.read_text("utf-8").startswith("ERROR:"))
 
+    def test_wait_for_clipboard_image_checks_sequence_before_grab(self):
+        class FakeImage:
+            size = (100, 40)
+        new_img = FakeImage()
+        grab = Mock(return_value=new_img)
+        with patch.object(ocr, "_clipboard_sequence", side_effect=[10, 10, 11]), \
+             patch.object(ocr, "Image", types.SimpleNamespace(Image=FakeImage)), \
+             patch.object(ocr, "ImageGrab", types.SimpleNamespace(grabclipboard=grab)), \
+             patch.object(ocr.time, "sleep"):
+            result = ocr.wait_for_clipboard_image(10, timeout_seconds=5)
+        self.assertIs(new_img, result)
+        grab.assert_called_once()
+
+    def test_load_engine_disables_cls_and_caps_onnx_threads(self):
+        captured = {}
+        def fake_rapidocr(**kwargs):
+            captured.update(kwargs)
+            return "engine"
+        with patch.dict(sys.modules, {"rapidocr_onnxruntime": types.SimpleNamespace(RapidOCR=fake_rapidocr)}), \
+             patch.object(ocr, "load_model_paths", return_value={}):
+            self.assertEqual("engine", ocr.load_engine())
+        self.assertEqual(False, captured["use_cls"])
+        self.assertEqual(4, captured["intra_op_num_threads"])
+        self.assertEqual(1, captured["inter_op_num_threads"])
+
 
 if __name__ == "__main__":
     unittest.main()

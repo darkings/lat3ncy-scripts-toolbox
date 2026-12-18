@@ -3,6 +3,14 @@
     [string]$Message = ""
 )
 
+$cliExe = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'out\toolbox-cli.exe'
+if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
+    try {
+        & $cliExe toast --title $Title --message $Message
+        if ($LASTEXITCODE -eq 0) { exit 0 }
+    } catch {}
+}
+
 try {
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null

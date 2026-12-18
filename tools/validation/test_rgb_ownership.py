@@ -149,6 +149,12 @@ $rejected=$false;try{Restart-RgbOwnedTask $RgbRoot}catch{$rejected=$true}
 if(-not $rejected -or ($global:trace -join ',') -ne 'stop'){throw 'orphan writer started'}
 ''')
 
+    def test_stop_script_reports_success_to_in_process_callers(self):
+        # Restart-RgbOwnedTask and Install-Ambient read $LASTEXITCODE after calling
+        # Stop-Ambient.ps1 in-process; a clean stop must set it instead of leaving it unset.
+        text = (ROOT / 'tools/rgb/Stop-Ambient.ps1').read_text(encoding='utf-8-sig')
+        self.assertEqual('exit 0', text.strip().splitlines()[-1].strip())
+
     def test_quit_scope_matches_python_and_never_uses_legacy_global_flag(self):
         value = self.ps('[IO.Path]::GetFileName((Get-RgbQuitFlag $RgbRoot))')
         self.assertEqual(quit_flag_name(self.rgb), value)

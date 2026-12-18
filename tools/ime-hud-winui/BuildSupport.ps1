@@ -11,7 +11,7 @@ function Get-ImeHudSourceHash
   $sourceFiles = @(Get-ChildItem -LiteralPath $ProjectDir -Recurse -File -ErrorAction Stop |
       Where-Object {
         $_.Extension -in @('.cs', '.xaml', '.csproj', '.manifest', '.png') -and
-        $_.FullName -notmatch '\\(bin|obj|out|test-out)\\'
+        ('\' + $_.FullName.Substring($ProjectDir.Length).TrimStart('\')) -notmatch '\\(bin|obj|out|test-out)\\'
       } | Sort-Object FullName)
   if ($sourceFiles.Count -eq 0)
   {
@@ -58,6 +58,8 @@ function Invoke-ImeHudBuild
     -r win-x64 `
     --self-contained false `
     '-p:Platform=x64' `
+    '-nr:false' `
+    '-p:UseSharedCompilation=false' `
     -o $OutDir
   if ($LASTEXITCODE -ne 0)
   {

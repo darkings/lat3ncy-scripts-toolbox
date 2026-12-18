@@ -56,7 +56,9 @@ class CaptureTests(unittest.TestCase):
 
     def test_latest_same_mode_session_wins_and_expired_sessions_stop(self):
         self.ps('''$options=Get-ToolboxCaptureOptions Screenshot $Repo
-$a=New-ToolboxCaptureSession Screenshot $options $Repo
+$explicitStart=[DateTime]::UtcNow.AddSeconds(-1)
+$a=New-ToolboxCaptureSession Screenshot $options $Repo -StartedUtc $explicitStart
+if($a.startedUtc -ne $explicitStart.ToString('o')){throw 'explicit startedUtc ignored'}
 $b=New-ToolboxCaptureSession Screenshot $options $Repo
 $c=New-ToolboxCaptureSession Record (Get-ToolboxCaptureOptions Record $Repo) $Repo
 if(Test-ToolboxCaptureSession $Repo Screenshot $a.id){throw 'old session retained'}
@@ -155,12 +157,17 @@ class StatusPrivacyTests(unittest.TestCase):
                 lines.append(name+'|'+hashlib.sha256(path.read_bytes()).hexdigest().upper())
             state=Path(folder)/'profile/AppData/Local/lat3ncy-toolbox/power-policy-status.json';state.parent.mkdir(parents=True)
             beat={'identityVersion':1,'repoRoot':str(root),'scriptPath':str(power/'PowerPolicy.ps1'),'pid':42,'startTicks':'1234567890','updatedUtc':datetime.now(timezone.utc).isoformat(),'sourceFingerprint':hashlib.sha256('\n'.join(lines).encode()).hexdigest()}
-            with patch.object(status,'ROOT',root),patch.dict(os.environ,{'USERPROFILE':str(Path(folder)/'profile')}),patch.object(status,'process_identity',return_value=('powershell.exe','1234567890')) as identity:
+            with patch.object(status,'ROOT',root),patch.dict(os.environ,{'USERPROFILE':str(Path(folder)/'profile'),'LOCALAPPDATA':str(Path(folder)/'profile/AppData/Local')}),patch.object(status,'process_identity',return_value=('powershell.exe','1234567890')) as identity:
                 state.write_text(json.dumps(beat),encoding='utf-8');self.assertEqual('running',status.verified_power())
                 (power/'PowerPolicy.Core.ps1').write_text('changed fixture',encoding='utf-8');self.assertEqual('outdated',status.verified_power())
                 identity.return_value=('powershell.exe','9876543210');self.assertIsNone(status.verified_power())
                 identity.return_value=('powershell.exe','1234567890')
                 beat['updatedUtc']=(datetime.now(timezone.utc)-timedelta(seconds=120)).isoformat();state.write_text(json.dumps(beat),encoding='utf-8');self.assertIsNone(status.verified_power())
+                v2={'version':2,'host':'PowerPolicyHost.exe','repoRoot':str(root),'pid':77,'creationFileTimeUtc':134395338342388355,'updatedUtc':datetime.now(timezone.utc).isoformat()}
+                state.write_text(json.dumps(v2),encoding='utf-8')
+                identity.return_value=('C:\\Program Files\\Lat3ncyToolbox\\PowerPolicy\\PowerPolicyHost.exe','134395338342388355')
+                self.assertEqual('running',status.verified_power())
+                identity.return_value=('powershell.exe','134395338342388355');self.assertIsNone(status.verified_power())
 
     def test_status_bridge_exports_only_fixed_states_and_build_ids(self):
         runtime={'residents':{'hud':{'status':'running','command':'PRIVATE_SECRET'},'ahk':{'status':'PRIVATE_SECRET'},'rgb':{'status':'running','path':'PRIVATE_SECRET'}}}

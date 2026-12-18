@@ -73,8 +73,8 @@ internal static class Program
         }
 
         // 第二个进程只转发到本 Renderer 的 HWND，不查找其他窗口。
-        if (!TryClaimResident(startupCommand, cycleRounds > 0))
-            return cycleRounds > 0 ? 1 : 0;
+        if (!TryClaimResident(startupCommand, cycleRounds > 0, out bool forwarded))
+            return cycleRounds > 0 || (!string.IsNullOrWhiteSpace(startupCommand) && !forwarded) ? 1 : 0;
 
         int exitCode = 1;
         try
@@ -115,8 +115,9 @@ internal static class Program
     /// 拿到 mutex 的才真正建 HWND。拿不到就转发命令然后退出。
     /// --cycle 遇到已有实例不能转发，直接失败，避免打到常驻窗口上。
     /// </summary>
-    static bool TryClaimResident(string? startupCommand, bool cycle)
+    static bool TryClaimResident(string? startupCommand, bool cycle, out bool forwarded)
     {
+        forwarded = false;
         var mutex = new Mutex(true, Protocol.MutexName, out bool created);
         if (created)
         {
@@ -132,7 +133,7 @@ internal static class Program
             return false;
         }
 
-        bool forwarded = Protocol.TryForwardToExisting(startupCommand);
+        forwarded = Protocol.TryForwardToExisting(startupCommand);
         HudLog.Line("resident-mutex=existing forwarded=" + forwarded
             + " command=" + Protocol.Describe(startupCommand));
         // 空命令或转发失败都退出。调用方会再等 HWND；不要在这里抢 mutex。

@@ -350,7 +350,7 @@ class ImeHud {
         ; -OwnerPid：AHK 退出后助手必须自己退。否则每次重载都会留下一个跑满
         ; 12 小时、每 180ms 轮询一次 UIA 的孤儿 PowerShell（旧实例的 out 文件还没人读）。
         command := Format(
-            'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}" -Serve -Hwnd 0 -OutPath "{2}" -ServeMs {3} -IntervalMs {4} -Attempts 1 -DelayMs 60 -OwnerPid {5}',
+            'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}" -Serve -Hwnd 0 -OutPath "{2}" -ServeMs {3} -IntervalMs {4} -Attempts 1 -MaxAttempts 1 -DelayMs 60 -OwnerPid {5}',
             helper,
             outputFile,
             this.CaretServerMs,
@@ -497,10 +497,14 @@ class ImeHud {
             }
             if (StrLen(text) > this._followOffset) {
                 chunk := SubStr(text, this._followOffset + 1)
-                this._followOffset := StrLen(text)
-                for line in StrSplit(chunk, "`n", "`r") {
-                    if !this.HandleFollowLine(Trim(line))
-                        return
+                lastNl := InStr(chunk, "`n", , -1)
+                if (lastNl > 0) {
+                    this._followOffset += lastNl
+                    complete := SubStr(chunk, 1, lastNl)
+                    for line in StrSplit(complete, "`n", "`r") {
+                        if !this.HandleFollowLine(Trim(line))
+                            return
+                    }
                 }
             }
         }

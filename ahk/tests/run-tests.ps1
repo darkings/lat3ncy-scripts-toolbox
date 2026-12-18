@@ -39,6 +39,12 @@ function Invoke-CheckedProcess
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
   $startInfo.RedirectStandardError = $true
+  if ($PSVersionTable.PSVersion.Major -ge 6 -and ([System.IO.Path]::GetFileName($FilePath) -imatch '^(powershell|python(\d+(\.\d+)*)?)\.exe$'))
+  {
+    $winPsModules = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+    $pfModules = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules' } else { $null }
+    $startInfo.EnvironmentVariables['PSModulePath'] = (@($pfModules, $winPsModules) | Where-Object { $_ }) -join ';'
+  }
   $process = [System.Diagnostics.Process]::Start($startInfo)
   $stdoutTask = $process.StandardOutput.ReadToEndAsync()
   $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -484,10 +490,6 @@ ExitApp 0
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
     (Join-Path $repoRoot 'tools\power-policy\tests\Recovery.Tests.ps1')
   ) -Label 'offline power recovery tests'
-  Invoke-CheckedProcess -FilePath 'powershell.exe' -Arguments @(
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-    (Join-Path $repoRoot 'tools\theme-scheduler\tests\ThemeEntry.Tests.ps1')
-  ) -Label 'isolated theme entry tests'
   foreach ($module in @(
     @{ Dir = (Join-Path $raycastRoot 'ocr'); Pattern = 'test_*.py'; Label = 'OCR offline behavior and host tests' },
     @{ Dir = $rgbRoot; Pattern = 'test_protocols.py'; Label = 'RGB offline protocol tests' }

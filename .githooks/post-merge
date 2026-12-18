@@ -1,0 +1,12 @@
+#!/bin/sh
+# Auto-rebuild and deploy .NET 10 / WinUI binaries after `git pull` when C# sources changed.
+# Skip with: LAT3NCY_SKIP_POST_MERGE=1 git pull
+if [ "${LAT3NCY_SKIP_POST_MERGE:-0}" = "1" ]; then
+  exit 0
+fi
+
+changed=$(git diff --name-only ORIG_HEAD HEAD 2>/dev/null || true)
+if printf '%s\n' "$changed" | grep -qE '^(src/|tools/ime-hud-winui/|Toolbox\.sln)'; then
+  echo "[post-merge] C# sources changed; running scripts/Build-Toolbox.ps1 -DeployWinUi ..."
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Build-Toolbox.ps1 -DeployWinUi || true
+fi

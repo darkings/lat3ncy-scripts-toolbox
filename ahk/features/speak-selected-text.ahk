@@ -333,6 +333,13 @@ class SpeakSelectedText {
         this.TtsPid := 0, this.LastInputFile := ""
     }
 
+    static AudioCliExe() {
+        SplitPath A_LineFile, , &featuresDir
+        SplitPath featuresDir, , &ahkDir
+        SplitPath ahkDir, , &repoDir
+        return repoDir "\out\toolbox-cli.exe"
+    }
+
     static AudioSwitcherExe() {
         SplitPath A_LineFile, , &featuresDir
         SplitPath featuresDir, , &ahkDir
@@ -351,7 +358,7 @@ class SpeakSelectedText {
             return false
         try {
             text := FileRead(cfg, "UTF-8")
-            if RegExMatch(text, "m)^\s*auto_switch_before_play\s*=\s*true\s*$") {
+            if RegExMatch(text, "m)^\s*auto_switch_before_play\s*=\s*true\s*(?:#.*)?$") {
                 return true
             }
         } catch {
@@ -368,7 +375,10 @@ class SpeakSelectedText {
             return
         }
         this.PendingText := raw
-        exe := this.AudioSwitcherExe()
+        exe := this.AudioCliExe()
+        useCli := FileExist(exe) != ""
+        if !useCli
+            exe := this.AudioSwitcherExe()
         if !FileExist(exe) {
             this.Log("预热跳过：audio-switcher.exe 未找到")
             this.LaunchTts(raw, gen)
@@ -376,7 +386,7 @@ class SpeakSelectedText {
         }
         outputFile := A_Temp "\lat3ncy-audio-ensure-" A_TickCount "-" Random(1000, 9999) ".txt"
         try FileDelete outputFile
-        command := '"' exe '" --ensure-headset'
+        command := useCli ? '"' exe '" audio --ensure-headset' : '"' exe '" --ensure-headset'
         try {
             try {
                 job := ProcessNoWindow.StartAsync(command, outputFile, this.HeadsetTimeoutMs)

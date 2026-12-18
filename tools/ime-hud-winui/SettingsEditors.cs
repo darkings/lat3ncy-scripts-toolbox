@@ -216,7 +216,11 @@ internal sealed class SettingsHotkeyEditor : UserControl
         _loading = true; _original = binding;
         string modifiers = binding.Contains('&') ? "caps" : new string("^!+#".Where(c => binding.TakeWhile(c => "~$!^+#".Contains(c)).Contains(c)).ToArray());
         _modifier.SelectedItem = _modifier.Items.Cast<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == modifiers);
-        _key.Text = DisplayKey(CurrentKey(binding)); _loading = false;
+        string display = DisplayKey(CurrentKey(binding));
+        string? matchedItem = _key.Items.OfType<string>().FirstOrDefault(item => item.Equals(display, StringComparison.OrdinalIgnoreCase));
+        if (matchedItem != null) _key.SelectedItem = matchedItem;
+        _key.Text = matchedItem ?? display;
+        _loading = false;
     }
     public string Value
     {

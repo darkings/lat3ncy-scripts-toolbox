@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ops;
 
 namespace Lat3ncyToolbox.ImeHudWinUi;
 
@@ -12,40 +14,225 @@ internal static class PreferencesBridge
     // Isolated tests can hold a successful write response to exercise later edits
     // deterministically. No requests, values or secrets are passed to the callback.
     internal static Func<Task>? ProbeAfterWrite;
-    public static Task<JsonElement> RunAsync(object? request, CancellationToken cancellation, bool defaults = false)
+    public static async Task<JsonElement> RunAsync(object? request, CancellationToken cancellation, bool defaults = false)
     {
         if (defaults && request != null) throw new ArgumentException("settings_unavailable");
-        return RunHelperAsync("toolbox_preferences.py", request, cancellation,
-            defaults ? new[] { "--defaults" } : Array.Empty<string>(), 16384);
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? PreferencesBridgeService.GetSnapshotJson(repo, defaultsOnly: defaults)
+                : PreferencesBridgeService.ApplyRequestJson(repo, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
     }
 
-    public static Task<JsonElement> RunConfigurationAsync(string module, object? request, CancellationToken cancellation)
+    public static async Task<JsonElement> RunConfigurationAsync(string module, object? request, CancellationToken cancellation)
     {
         if (module is not ("translate" or "tts" or "ocr" or "audio" or "theme" or "power" or "rgb" or "capture" or "raycast"))
             throw new ArgumentException("settings_unavailable");
-        return RunHelperAsync("toolbox_configuration.py", request, cancellation, new[] { "--module", module }, 262144);
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? ConfigurationBridgeService.GetSnapshotJson(repo, module)
+                : ConfigurationBridgeService.ApplyRequestJson(repo, module, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
     }
 
-    public static Task<JsonElement> RunControlsAsync(object? request, CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_controls.py", request, cancellation, Array.Empty<string>(), 65536);
+    public static async Task<JsonElement> RunControlsAsync(object? request, CancellationToken cancellation)
+    {
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? ControlsBridgeService.GetSnapshotJson(repo)
+                : ControlsBridgeService.ApplyRequestJson(repo, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
-    public static Task<JsonElement> RunCredentialsAsync(object? request, CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_credentials.py", request, cancellation, Array.Empty<string>(), 16384);
+    public static async Task<JsonElement> RunCredentialsAsync(object? request, CancellationToken cancellation)
+    {
+        string repo = ResolveRepoRootOrThrow();
+        string? vaultOverride = ProbeTools != null ? Path.Combine(repo, ".toolbox-state", "probe-credentials.dpapi") : null;
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? CredentialsBridgeService.GetSnapshotJson(repo, vaultOverride)
+                : CredentialsBridgeService.ApplyRequestJson(repo, request, vaultOverride);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
-    public static Task<JsonElement> RunReloadAsync(object? request, CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_reload.py", request, cancellation, Array.Empty<string>(), 16384);
+    public static async Task<JsonElement> RunReloadAsync(object? request, CancellationToken cancellation)
+    {
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? ReloadCoordinatorService.GetSnapshotJson(repo)
+                : ReloadCoordinatorService.ApplyRequestJson(repo, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
     public static Task<JsonElement> RunStatusAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) }, 16384, seconds: 20);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(StatusBridgeService.GetStatusJson(ResolveRepoRootOrThrow(), Environment.ProcessId));
+        }, cancellation);
 
     public static Task<JsonElement> RunFullStatusAsync(CancellationToken cancellation) =>
         RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--full" }, 16384, seconds: 75);
 
+    static string ResolveRepoRootOrThrow()
+    {
+        if (ProbeTools != null)
+            return Path.GetDirectoryName(Path.GetFullPath(ProbeTools)) ?? throw new InvalidOperationException("settings_unavailable");
+        return RepoLocator.FindRepositoryRoot() ?? throw new InvalidOperationException("settings_unavailable");
+    }
+
+    static JsonElement ParseCloned(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
     public static Task<JsonElement> RunCaptureActivityAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_capture_activity.py", null, cancellation, Array.Empty<string>(), 16384);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(CaptureActivityService.GetSnapshotJson(ResolveRepoRootOrThrow()));
+        }, cancellation);
+
+    public static Task<JsonElement> RunCaptureRecentActionAsync(string mode, string action, CancellationToken cancellation)
+    {
+        if (mode is not ("Screenshot" or "Record") || action is not ("open" or "reveal" or "copy"))
+            throw new ArgumentException("settings_unavailable");
+        return Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(CaptureActivityService.ApplyActionJson(ResolveRepoRootOrThrow(), mode, action));
+        }, cancellation);
+    }
+
+    public static Task<JsonElement> RunMaintenanceCenterAsync(CancellationToken cancellation) =>
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(MaintenanceCenterService.GetSnapshotJson(ResolveRepoRootOrThrow()));
+        }, cancellation);
+
+    public static async Task<JsonElement> RequestMaintenanceCancelAsync(CancellationToken cancellation)
+    {
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(MaintenanceCenterService.RequestCancelJson(ResolveRepoRootOrThrow()));
+        }, cancellation);
+        if (ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
     public static Task<JsonElement> RunSearchCatalogAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(SettingsSearchCatalogService.GetCatalogJson());
+        }, cancellation);
+
+    public static Task<JsonElement> RunScenesAsync(object? request, CancellationToken cancellation) =>
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string repo = ResolveRepoRootOrThrow();
+            if (request == null)
+                return ParseCloned(SceneProfileService.GetSnapshotJson(repo));
+
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(request));
+            string action = doc.RootElement.TryGetProperty("action", out var aEl) ? aEl.GetString() ?? "" : "";
+            string json = action switch
+            {
+                "apply" => SceneProfileService.ApplySceneJson(repo, doc.RootElement.GetProperty("scene").GetString() ?? ""),
+                "restore" => SceneProfileService.RestoreJson(repo),
+                _ => throw new InvalidOperationException("invalid_request")
+            };
+            return ParseCloned(json);
+        }, cancellation);
+
+    static readonly Lazy<string> ResolvedPython = new(LocatePythonExe);
+
+    static string LocatePythonExe()
+    {
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (string rawDir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (rawDir.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase)) continue;
+                string candidate = Path.Combine(rawDir, "python.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[] fallbacks =
+        [
+            Path.Combine(userProfile, "scoop", "apps", "python", "current", "python.exe"),
+            @"D:\Applications\Scoop\apps\python\current\python.exe",
+            Path.Combine(localAppData, "Programs", "Python", "Python314", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python312", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python311", "python.exe"),
+        ];
+        foreach (string c in fallbacks)
+            if (File.Exists(c)) return c;
+        return "python.exe";
+    }
+
+    static async Task<(string Text, bool Overflow)> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder(Math.Min(maxChars, 4096));
+        char[] buf = new char[4096];
+        bool overflow = false;
+        while (true)
+        {
+            int n = await reader.ReadAsync(buf.AsMemory(), ct);
+            if (n == 0) break;
+            if (!overflow)
+            {
+                if (sb.Length + n > maxChars)
+                    overflow = true;
+                else
+                    sb.Append(buf, 0, n);
+            }
+        }
+        return (sb.ToString(), overflow);
+    }
 
     static async Task<JsonElement> RunHelperAsync(string filename, object? request, CancellationToken cancellation,
                                                  string[] arguments, int limit, string? probeTools = null, int seconds = 10)
@@ -65,7 +252,7 @@ internal static class PreferencesBridge
         if (helper == null)
             throw new InvalidOperationException("settings_unavailable");
 
-        var start = new ProcessStartInfo("python.exe")
+        var start = new ProcessStartInfo(ResolvedPython.Value)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -88,15 +275,15 @@ internal static class PreferencesBridge
         });
         try
         {
-            Task<string> output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            Task<string> error = process.StandardError.ReadToEndAsync(timeout.Token);
+            Task<(string Text, bool Overflow)> output = ReadBoundedAsync(process.StandardOutput, limit, timeout.Token);
+            Task<(string Text, bool Overflow)> error = ReadBoundedAsync(process.StandardError, 8192, timeout.Token);
             if (request != null)
                 await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
-            string json = await output;
-            await error; // drain, never display private exception/provider details
-            if (json.Length > limit)
+            var (json, overflow) = await output;
+            await error; // drain bounded, never display private exception/provider details
+            if (overflow || json.Length > limit)
                 throw new InvalidOperationException("settings_unavailable");
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement result = doc.RootElement;
@@ -106,7 +293,7 @@ internal static class PreferencesBridge
                 bool fixedValidation = code != null && (code.StartsWith("invalid_", StringComparison.Ordinal)
                     || code.StartsWith("hotkey_conflict_", StringComparison.Ordinal))
                     && code.Length <= 100 && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.');
-                throw new InvalidOperationException(code is "settings_changed_reload" or "protected_config_manual" or "reload_busy" or "reload_capture_busy" or "reload_capture_unavailable" or "reload_disabled" || fixedValidation ? code : "settings_unavailable");
+                throw new InvalidOperationException(code is "settings_changed_reload" or "protected_config_manual" or "reload_busy" or "reload_capture_busy" or "reload_capture_unavailable" or "reload_disabled" or "stage_not_cancellable" || fixedValidation ? code : "settings_unavailable");
             }
             if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
                 await afterWrite().WaitAsync(timeout.Token);

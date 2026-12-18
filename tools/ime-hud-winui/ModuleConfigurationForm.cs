@@ -80,7 +80,7 @@ internal sealed class ModuleConfigurationForm
 
     static string GroupLabel(string group) => group switch
     {
-        "general" => "常规", "commands" => "日常命令", "maintenance" => "维护命令", "screenshot" => "截图", "record" => "录屏", "cache" => "缓存", "tencent" => "腾讯云", "aliyun" => "阿里云",
+        "general" => "常规", "commands" => "日常命令", "maintenance" => "维护命令", "screenshot" => "截图", "record" => "录屏", "cache" => "缓存", "tencent" => "腾讯云", "aliyun" => "阿里云", "openai" => "OpenAI / Ollama",
         "models.default" => "标准 OCR 模型", "models.mobile" => "轻量 OCR 模型", "preferred" => "首选设备与匹配",
         "behavior" => "运行行为", "tts" => "朗读联动", "schedule" => "自动切换时间", "mode_settings" => "深浅色联动",
         "wallpaper" => "桌面与锁屏壁纸", "theme_settings" => "Windows 主题", "cursor" => "鼠标指针方案",
@@ -95,7 +95,7 @@ internal sealed class ModuleConfigurationForm
         {
             ("general.switch_type", "mode") => "切换深浅色模式", ("general.switch_type", "theme") => "切换主题文件",
             ("schedule.trigger_mode", "sun") => "跟随日出日落", ("schedule.trigger_mode", "fixed") => "指定时间",
-            ("ocr", "system") => "Windows 系统识别", ("ocr", "rapidocr") => "本地 RapidOCR",
+            ("ocr", "system") => "Windows 系统识别", ("ocr", "winrt") => "Windows WinRT 原生识别", ("ocr", "rapidocr") => "本地 RapidOCR",
             ("engine", "tencent") => "腾讯云", ("engine", "aliyun") => "阿里云", ("engine", "google_gtx") => "Google", ("engine", "mymemory") => "MyMemory",
             ("engine", "auto") => "本地优先，失败后在线回退", ("engine", "winrt") => "仅本地", ("engine", "edge") => "在线 Edge",
             ("source_language", "auto") => "自动识别", ("target_language", "auto") => "中英自动互译",
@@ -253,7 +253,7 @@ internal sealed class ModuleConfigurationForm
             try
             {
                 if (_input is ToggleSwitch toggle) value = toggle.IsOn;
-                else if (_input is ComboBox combo) value = (JsonElement)((ComboBoxItem)combo.SelectedItem).Tag;
+                else if (_input is ComboBox combo) value = combo.SelectedItem is ComboBoxItem item ? (JsonElement)item.Tag : throw new FormatException();
                 else if (_input is TimePicker time) value = time.SelectedTime?.ToString(@"hh\:mm", CultureInfo.InvariantCulture) ?? throw new FormatException();
                 else if (_input is NumberBox number)
                 {
@@ -295,9 +295,9 @@ internal sealed class ModuleConfigurationForm
             if (_readonly) return;
             JsonElement value = _spec.GetProperty("default");
             if (_input is ToggleSwitch toggle) toggle.IsOn = value.GetBoolean();
-            else if (_input is ComboBox combo) combo.SelectedItem = combo.Items.Cast<ComboBoxItem>().First(item => JsonElement.DeepEquals((JsonElement)item.Tag, value));
+            else if (_input is ComboBox combo) combo.SelectedItem = combo.Items.Cast<ComboBoxItem>().FirstOrDefault(item => JsonElement.DeepEquals((JsonElement)item.Tag, value));
             else if (_input is NumberBox number) { number.Value = value.GetDouble(); number.Text = number.Value.ToString("G", CultureInfo.CurrentCulture); }
-            else if (_input is TimePicker time) time.SelectedTime = TimeSpan.ParseExact(value.GetString()!, @"hh\:mm", CultureInfo.InvariantCulture);
+            else if (_input is TimePicker time) time.SelectedTime = TimeSpan.TryParseExact(value.GetString(), @"hh\:mm", CultureInfo.InvariantCulture, out var ts) ? ts : time.SelectedTime;
             else if (_input is SettingsListEditor list) list.ReplaceValues(value);
             else ((TextBox)_input).Text = value.GetString();
             _edited = true; _error.Visibility = Visibility.Collapsed; _editedAction();

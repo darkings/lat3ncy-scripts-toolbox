@@ -468,6 +468,34 @@ internal static class Program
                 string snap = CaptureActivityService.GetSnapshotJson(repo);
                 Assert(snap.Contains("\"state\":\"completed\"") && snap.Contains("\"has_file\":true"), $"Activity service did not read receipt: {snap}");
             });
+
+            Run("SceneProfileService applies gaming/presentation while preserving CapsLock and restores original", () =>
+            {
+                string repo = Path.Combine(tempRoot, "scene-repo");
+                Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+                string realRepo = RepoLocator.FindRepositoryRoot()!;
+                File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+
+                using var before = System.Text.Json.JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+                Assert(before.RootElement.GetProperty("values").GetProperty("feature_FindMouse_enabled").GetBoolean(), "FindMouse starts enabled");
+
+                using var gaming = System.Text.Json.JsonDocument.Parse(SceneProfileService.ApplySceneJson(repo, "gaming"));
+                Assert(gaming.RootElement.GetProperty("active").GetString() == "gaming" && gaming.RootElement.GetProperty("can_restore").GetBoolean(), "Gaming scene should be active & restorable");
+
+                using var afterGaming = System.Text.Json.JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+                var gv = afterGaming.RootElement.GetProperty("values");
+                Assert(!gv.GetProperty("feature_FindMouse_enabled").GetBoolean(), "Gaming scene must disable FindMouse");
+                Assert(gv.GetProperty("feature_CapsLockIme_enabled").GetBoolean(), "Gaming scene must preserve CapsLockIme");
+                Assert(gv.GetProperty("feature_AudioSwitcher_enabled").GetBoolean(), "Gaming scene keeps AudioSwitcher");
+
+                // Chained switch to presentation keeps original baseline for restore
+                SceneProfileService.ApplySceneJson(repo, "presentation");
+                using var restored = System.Text.Json.JsonDocument.Parse(SceneProfileService.RestoreJson(repo));
+                Assert(restored.RootElement.GetProperty("active").GetString() == "" && !restored.RootElement.GetProperty("can_restore").GetBoolean(), "Restore should clear active scene");
+
+                using var afterRestore = System.Text.Json.JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+                Assert(afterRestore.RootElement.GetProperty("values").GetProperty("feature_FindMouse_enabled").GetBoolean(), "FindMouse must be restored to true");
+            });
         }
         finally
         {

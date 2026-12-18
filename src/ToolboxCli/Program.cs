@@ -44,6 +44,7 @@ internal static class Program
                 "translate" => await HandleTranslateAsync(repo, sub),
                 "ocr-winrt" => await HandleOcrWinRtAsync(sub),
                 "credentials" => HandleCredentials(repo, sub),
+                "scene" => HandleScene(repo, sub),
                 "watchdog" => new WatchdogService(repo).RunWatchdogCycle(),
                 "start" => new WatchdogService(repo).StartAhk() ? 0 : 1,
                 "status" => HandleStatus(repo),
@@ -293,6 +294,27 @@ internal static class Program
         return 2;
     }
 
+    private static int HandleScene(string repo, string[] args)
+    {
+        string action = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
+        if (action == "list")
+        {
+            Console.WriteLine(SceneProfileService.GetSnapshotJson(repo));
+            return 0;
+        }
+        if (action == "apply" && args.Length >= 2)
+        {
+            Console.WriteLine(SceneProfileService.ApplySceneJson(repo, args[1]));
+            return 0;
+        }
+        if (action == "restore")
+        {
+            Console.WriteLine(SceneProfileService.RestoreJson(repo));
+            return 0;
+        }
+        return 2;
+    }
+
     private static int HandleStatus(string repo)
     {
         var wd = new WatchdogService(repo);
@@ -322,6 +344,6 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ocr-winrt|credentials|watchdog|start|status|reveal|open> [options]");
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ocr-winrt|credentials|scene|watchdog|start|status|reveal|open> [options]");
     }
 }

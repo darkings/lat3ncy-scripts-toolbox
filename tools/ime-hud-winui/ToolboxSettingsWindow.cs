@@ -283,13 +283,14 @@ internal sealed class ToolboxSettingsWindow : Window
                     var form = new ControlSettingsForm(controlsData, page);
                     if (page == "general")
                     {
+                        var scenes = new SceneProfileSettingsForm(_lifetime.Token, async () => await RereadAsync("general")).Root;
                         var diagnostic = new DiagnosticSettingsForm(_lifetime.Token).Root;
                         var maintenance = new MaintenanceSettingsForm(_lifetime.Token, RunMaintenanceReloadAsync,
                             module => _moduleValues.GetValueOrDefault(module) && !_reloading && !_startingReload, SelectModule,
                             () => PreferencesBridge.RunMaintenanceCenterAsync(_lifetime.Token),
                             () => PreferencesBridge.RequestMaintenanceCancelAsync(_lifetime.Token)).Root;
-                        form.Root.Children.Add(diagnostic); form.Root.Children.Add(maintenance);
-                        _searchSections["general:diagnostics"] = diagnostic; _searchSections["general:maintenance"] = maintenance;
+                        form.Root.Children.Add(scenes); form.Root.Children.Add(diagnostic); form.Root.Children.Add(maintenance);
+                        _searchSections["general:scenes"] = scenes; _searchSections["general:diagnostics"] = diagnostic; _searchSections["general:maintenance"] = maintenance;
                     }
                     form.Edited += () => Edited(page); _controlForms[page] = form; _pages[page] = form.Root;
                 }

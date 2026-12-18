@@ -105,6 +105,7 @@ public static class SettingsSearchCatalogService
 
         Add("translate", "credential", "tencent", "腾讯云密钥", "key secret API 凭证 tencent");
         Add("translate", "credential", "aliyun", "阿里云密钥", "key secret API 凭证 aliyun");
+        Add("general", "section", "scenes", "情景配置", "办公 演示 游戏 场景 模式 scene profile");
         Add("general", "section", "diagnostics", "运行状态与版本", "诊断 进程 status");
         Add("general", "section", "maintenance", "维护操作", "重载 离线检查 依赖 环境");
         Add("capture", "section", "capture_activity", "最近捕获处理", "截图 录屏 结果 剪贴板 额外目录");

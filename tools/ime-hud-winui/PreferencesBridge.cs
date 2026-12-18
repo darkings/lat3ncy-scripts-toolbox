@@ -165,6 +165,25 @@ internal static class PreferencesBridge
             return ParseCloned(SettingsSearchCatalogService.GetCatalogJson());
         }, cancellation);
 
+    public static Task<JsonElement> RunScenesAsync(object? request, CancellationToken cancellation) =>
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string repo = ResolveRepoRootOrThrow();
+            if (request == null)
+                return ParseCloned(SceneProfileService.GetSnapshotJson(repo));
+
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(request));
+            string action = doc.RootElement.TryGetProperty("action", out var aEl) ? aEl.GetString() ?? "" : "";
+            string json = action switch
+            {
+                "apply" => SceneProfileService.ApplySceneJson(repo, doc.RootElement.GetProperty("scene").GetString() ?? ""),
+                "restore" => SceneProfileService.RestoreJson(repo),
+                _ => throw new InvalidOperationException("invalid_request")
+            };
+            return ParseCloned(json);
+        }, cancellation);
+
     static readonly Lazy<string> ResolvedPython = new(LocatePythonExe);
 
     static string LocatePythonExe()

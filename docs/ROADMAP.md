@@ -14,16 +14,15 @@
 
 此前已完成：截图/录屏命名模板、完成后动作与最近结果操作，见[2026-11-25 截图与录屏](releases/2026-11-25-capture-results.md)。
 
-上一优先项已完成：根目录 `.NET 10` 统一方案（`Toolbox.sln`：`Toolbox.Core`、`toolbox-cli.exe`、`toolbox-bg.exe`、`CursorSizeHost.exe`、`PowerPolicyHost.exe`），在 `ImeHudWinUi.exe` 内置 `ThemeHostedService` 与 `CaretTrackerService`（替代 5 个主题计划任务），补齐 `PowerPolicyHost` v2 心跳校验、WinUI Settings UI 并发加速与多项安全/稳定性修复，并接入 `offline-windows.yml` CI。
+上一优先项已完成：根目录 `.NET 10` 统一方案（`Toolbox.sln`：`Toolbox.Core`、`toolbox-cli.exe`、`toolbox-bg.exe`、`CursorSizeHost.exe`、`PowerPolicyHost.exe`）、WinUI Settings 全页面进程内去 Python 化、截图 watcher 原生切管、以及**情景配置**（办公 / 演示 / 游戏一键切换，保留 CapsLock 基础键、冲突检查与一键恢复）。
 
 ## 后续扩展
 
 | 顺序 | 方向 | 计划内容 | 完成标准 |
 | --- | --- | --- | --- |
-| 1 | 旧脚本彻底退场 | 在 Chromium/VS Code 真机验证 `CaretTrackerService` 后下线 `caret-uia.ps1`、并同步更新 `Deployment.Runtime.ps1` 及剩余旧 `.ps1`/`.vbs` | 全量离线与本地套件通过，无遗留孤儿任务或 VBS |
-| 2 | 凭证与新引擎启用 | 将翻译 API Key 迁入 `toolbox-cli.exe credentials` DPAPI 保险库；按需更新锁文件启用 `sherpa-onnx`、`rapidocr` v2/v3、`windows-capture` | 本机配置无明文密钥，新后端在真实环境验收 |
-| 3 | 情景配置 | 办公、演示、游戏等功能与快捷键组合 | 保留 CapsLock 基础键，切换前检查冲突，支持恢复 |
-| 4 | 设备与恢复验证 | 睡眠恢复、多屏 DPI、耳机切换、RGB 断连与重连 | 在实际设备和可观察环境中记录结果 |
+| 1 | 旧脚本彻底退场 | 在真机验证后逐步清理剩余旧 `.ps1`/`.vbs` | 全量离线与本地套件通过，无遗留孤儿任务或 VBS |
+| 2 | 凭证与新引擎启用 | 按需更新锁文件启用 `sherpa-onnx`、`rapidocr` v2/v3、`windows-capture` | 新后端在真实环境验收 |
+| 3 | 设备与恢复验证 | 睡眠恢复、多屏 DPI、耳机切换、RGB 断连与重连 | 在实际设备和可观察环境中记录结果 |
 
 ## 候选功能
 

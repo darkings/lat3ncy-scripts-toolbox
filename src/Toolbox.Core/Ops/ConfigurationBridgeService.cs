@@ -110,6 +110,8 @@ public static partial class ConfigurationBridgeService
                 StrF("tencent.endpoint", "腾讯云服务域名", "tmt.tencentcloudapi.com", help: "修改域名会改变文本和签名请求的发送目标。"),
                 IntF("tencent.project_id", "腾讯云项目 ID", 0, 0, int.MaxValue),
                 StrF("aliyun.endpoint", "阿里云服务域名", "mt.cn-hangzhou.aliyuncs.com", help: "修改域名会改变文本和签名请求的发送目标。"),
+                StrF("openai.base_url", "OpenAI / Ollama 接口地址", "", help: "本地 Ollama 示例：http://127.0.0.1:11434/v1；留空不启用。"),
+                StrF("openai.model", "OpenAI / Ollama 模型名", "translategemma", help: "配合本地 Ollama 或 OpenAI 兼容接口使用。"),
             ]),
         ["tts"] = new("tts", "朗读设置", "tools/tts/config.toml",
             "自动保存，下次朗读生效。",

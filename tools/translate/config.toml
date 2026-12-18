@@ -50,3 +50,8 @@ project_id = 0
 access_key_id = ""
 access_key_secret = ""
 endpoint = "mt.cn-hangzhou.aliyuncs.com"
+
+# 可选：本地 Ollama 或 OpenAI 兼容翻译接口（API Key 存于 DPAPI 保险库或 OPENAI_API_KEY 环境变量）。
+[openai]
+base_url = ""
+model = "translategemma"

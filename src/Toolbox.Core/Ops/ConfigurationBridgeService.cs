@@ -143,7 +143,7 @@ public static partial class ConfigurationBridgeService
                 BoolF("tts.auto_switch_before_play", "朗读前预热并切换到首选耳机", false),
             ]),
         ["theme"] = new("theme", "主题、壁纸与背光", "tools/theme-scheduler/config.toml",
-            "保存不立即更改桌面。下次主题操作读取；修改调度后需运行 Update-ThemeSchedule.ps1 更新既有计划任务。",
+            "保存不立即更改桌面。由常驻 ImeHudWinUi 内置主题调度器自动生效，无需计划任务。",
             [
                 StrF("general.switch_type", "切换类型", "mode", ["mode", "theme"]),
                 BoolF("general.show_notification", "切换时显示通知", false),

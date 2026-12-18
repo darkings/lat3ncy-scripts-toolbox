@@ -14,11 +14,21 @@ internal static class PreferencesBridge
     // Isolated tests can hold a successful write response to exercise later edits
     // deterministically. No requests, values or secrets are passed to the callback.
     internal static Func<Task>? ProbeAfterWrite;
-    public static Task<JsonElement> RunAsync(object? request, CancellationToken cancellation, bool defaults = false)
+    public static async Task<JsonElement> RunAsync(object? request, CancellationToken cancellation, bool defaults = false)
     {
         if (defaults && request != null) throw new ArgumentException("settings_unavailable");
-        return RunHelperAsync("toolbox_preferences.py", request, cancellation,
-            defaults ? new[] { "--defaults" } : Array.Empty<string>(), 16384);
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? PreferencesBridgeService.GetSnapshotJson(repo, defaultsOnly: defaults)
+                : PreferencesBridgeService.ApplyRequestJson(repo, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
     }
 
     public static Task<JsonElement> RunConfigurationAsync(string module, object? request, CancellationToken cancellation)
@@ -28,8 +38,21 @@ internal static class PreferencesBridge
         return RunHelperAsync("toolbox_configuration.py", request, cancellation, new[] { "--module", module }, 262144);
     }
 
-    public static Task<JsonElement> RunControlsAsync(object? request, CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_controls.py", request, cancellation, Array.Empty<string>(), 65536);
+    public static async Task<JsonElement> RunControlsAsync(object? request, CancellationToken cancellation)
+    {
+        string repo = ResolveRepoRootOrThrow();
+        JsonElement result = await Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string json = request == null
+                ? ControlsBridgeService.GetSnapshotJson(repo)
+                : ControlsBridgeService.ApplyRequestJson(repo, request);
+            return ParseCloned(json);
+        }, cancellation);
+        if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
+            await afterWrite().WaitAsync(cancellation);
+        return result;
+    }
 
     public static async Task<JsonElement> RunCredentialsAsync(object? request, CancellationToken cancellation)
     {

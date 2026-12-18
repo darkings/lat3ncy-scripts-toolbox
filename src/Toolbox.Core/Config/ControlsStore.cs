@@ -52,6 +52,9 @@ public static partial class ControlsStore
         {
             string json = AtomicFile.ReadTextBounded(path, 65536);
             using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("tray_visible", out var tv)
+                && tv.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                return tv.GetBoolean();
             if (doc.RootElement.TryGetProperty("tray_icon_visible", out var v)
                 && v.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 return v.GetBoolean();

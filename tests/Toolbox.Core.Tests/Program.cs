@@ -321,6 +321,69 @@ internal static class Program
                 using var snapAfter = System.Text.Json.JsonDocument.Parse(ReloadCoordinatorService.GetSnapshotJson(repo));
                 Assert(snapAfter.RootElement.GetProperty("pending").GetArrayLength() == 0, "Completed module should be reconciled out of pending");
             });
+
+            Run("PreferencesBridgeService save, sparse section reset & revision conflict", () =>
+            {
+                string repo = Path.Combine(tempRoot, "prefs-repo");
+                Directory.CreateDirectory(Path.Combine(repo, "tools", "translate"));
+                Directory.CreateDirectory(Path.Combine(repo, "tools", "tts"));
+                File.WriteAllText(Path.Combine(repo, "tools", "translate", "config.toml"), "engine = \"tencent\"\ntarget_language = \"auto\"\n");
+                File.WriteAllText(Path.Combine(repo, "tools", "tts", "config.toml"), "engine = \"auto\"\nrate = \"+0%\"\n");
+
+                using var snap = System.Text.Json.JsonDocument.Parse(PreferencesBridgeService.GetSnapshotJson(repo));
+                string rev = snap.RootElement.GetProperty("revision").GetString()!;
+                string baseRev = snap.RootElement.GetProperty("base_revision").GetString()!;
+
+                using var saved = System.Text.Json.JsonDocument.Parse(PreferencesBridgeService.ApplyRequestJson(repo, new
+                {
+                    revision = rev,
+                    changes = new { translate = new { target_language = "en" }, tts = new { rate = "+5%" } }
+                }));
+                Assert(saved.RootElement.GetProperty("values").GetProperty("translate").GetProperty("target_language").GetString() == "en", "translate target_language should be saved");
+                string rev2 = saved.RootElement.GetProperty("revision").GetString()!;
+
+                using var reset = System.Text.Json.JsonDocument.Parse(PreferencesBridgeService.ApplyRequestJson(repo, new
+                {
+                    revision = rev2,
+                    changes = new { },
+                    reset_section = "translate",
+                    base_revision = baseRev
+                }));
+                Assert(reset.RootElement.GetProperty("values").GetProperty("translate").GetProperty("target_language").GetString() == "auto", "translate should reset to TOML default");
+                Assert(reset.RootElement.GetProperty("values").GetProperty("tts").GetProperty("rate").GetString() == "+5%", "tts override must be preserved");
+            });
+
+            Run("ControlsBridgeService parses shortcuts.ahk, detects conflicts & saves atomically", () =>
+            {
+                string repo = Path.Combine(tempRoot, "ctrl-repo");
+                Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+                string realRepo = RepoLocator.FindRepositoryRoot()!;
+                File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+
+                using var snap = System.Text.Json.JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+                string rev = snap.RootElement.GetProperty("revision").GetString()!;
+                Assert(snap.RootElement.GetProperty("values").GetProperty("module_theme_enabled").GetBoolean(), "default theme enabled");
+
+                using var saved = System.Text.Json.JsonDocument.Parse(ControlsBridgeService.ApplyRequestJson(repo, new
+                {
+                    revision = rev,
+                    changes = new { module_theme_enabled = false }
+                }));
+                Assert(!saved.RootElement.GetProperty("values").GetProperty("module_theme_enabled").GetBoolean(), "theme switch should persist");
+
+                string rev2 = saved.RootElement.GetProperty("revision").GetString()!;
+                bool conflict = false;
+                try
+                {
+                    ControlsBridgeService.ApplyRequestJson(repo, new
+                    {
+                        revision = rev2,
+                        changes = new { binding_TranslateSelectedText = "~CapsLock & s" }
+                    });
+                }
+                catch (InvalidOperationException ex) { conflict = ex.Message == "hotkey_conflict_SpeakSelectedText_TranslateSelectedText"; }
+                Assert(conflict, "Duplicate CapsLock & s binding must raise hotkey_conflict_SpeakSelectedText_TranslateSelectedText");
+            });
         }
         finally
         {

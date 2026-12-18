@@ -78,7 +78,7 @@ function Get-RangeCaretRect($range) {
   # Expand by 1 character forward, backward, or enclosing to locate the exact cursor cell.
   try {
     $fwd = $range.Clone()
-    if ($fwd.MoveEndpointByUnit([System.Windows.Automation.TextPatternRangeEndpoint]::End, [System.Windows.Automation.Text.TextUnit]::Character, 1) -ne 0) {
+    if ($fwd.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, [System.Windows.Automation.Text.TextUnit]::Character, 1) -ne 0) {
       $rFwd = Get-UsableRects $fwd
       if ($rFwd.Count -gt 0) {
         $b = $rFwd[0]
@@ -88,7 +88,7 @@ function Get-RangeCaretRect($range) {
   } catch { }
   try {
     $bwd = $range.Clone()
-    if ($bwd.MoveEndpointByUnit([System.Windows.Automation.TextPatternRangeEndpoint]::Start, [System.Windows.Automation.Text.TextUnit]::Character, -1) -ne 0) {
+    if ($bwd.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start, [System.Windows.Automation.Text.TextUnit]::Character, -1) -ne 0) {
       $rBwd = Get-UsableRects $bwd
       if ($rBwd.Count -gt 0) {
         $b = $rBwd[$rBwd.Count - 1]
@@ -146,14 +146,14 @@ function Get-TextCaret($element) {
             $idx = [Math]::Min($start, $len - 1)
             $range = $vp.DocumentRange.Clone()
             $range.MoveEndpointByRange(
-              [System.Windows.Automation.TextPatternRangeEndpoint]::Start,
+              [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
               $range,
-              [System.Windows.Automation.TextPatternRangeEndpoint]::Start)
+              [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
             $tail = $vp.DocumentRange.Clone()
             $tail.MoveEndpointByRange(
-              [System.Windows.Automation.TextPatternRangeEndpoint]::Start,
+              [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
               $range,
-              [System.Windows.Automation.TextPatternRangeEndpoint]::End)
+              [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End)
             $rects = $tail.GetBoundingRectangles()
             $best = $null
             foreach ($r in $rects) { if ($r.Height -gt 0) { $best = $r } }

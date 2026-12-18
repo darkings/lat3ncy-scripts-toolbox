@@ -26,13 +26,13 @@ function Get-ToolboxBuildFile {
 
 function Test-ToolboxManagedBuild {
     param([string]$RepoRoot,[string]$ManifestPath,
-        [ValidateSet('anchor-locator','audio-switcher')]
-        [string[]]$ExpectedComponents=@('anchor-locator','audio-switcher'))
+        [ValidateSet('anchor-locator')]
+        [string[]]$ExpectedComponents=@('anchor-locator'))
     $manifest=Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if(-not $ExpectedComponents.Count -or @($ExpectedComponents | Select-Object -Unique).Count -ne $ExpectedComponents.Count -or
         $manifest.Version -ne 1 -or @($manifest.Components).Count -ne $ExpectedComponents.Count){throw 'Unsupported managed build manifest'}
     $output=Split-Path ([IO.Path]::GetFullPath($ManifestPath)) -Parent
-    $expected=@{'anchor-locator'='shared\notify\AnchorLocator.cs';'audio-switcher'='tools\audio-switcher\AudioSwitcher.cs'}
+    $expected=@{'anchor-locator'='shared\notify\AnchorLocator.cs'}
     $seen=@{}
     foreach($entry in $manifest.Components){
         if($entry.Name -notin $ExpectedComponents -or -not $expected.ContainsKey([string]$entry.Name) -or $seen.ContainsKey([string]$entry.Name) -or

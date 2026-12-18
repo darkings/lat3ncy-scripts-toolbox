@@ -1,4 +1,10 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿# 不在顶层覆盖调用方 $ErrorActionPreference，且显式初始化缓存变量以兼容 StrictMode。
+if ($PSVersionTable.PSEdition -eq 'Core') {
+  try { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) } catch {}
+}
+if (-not (Get-Variable -Name ThemeConfigCache -Scope Script -ErrorAction SilentlyContinue)) {
+  $script:ThemeConfigCache = $null
+}
 
 . (Join-Path $PSScriptRoot '..\ToolboxControls.ps1')
 

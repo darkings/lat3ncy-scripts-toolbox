@@ -8,7 +8,8 @@ import zipfile
 
 ENGINES = {"tencent", "aliyun", "google_gtx", "mymemory", "identity", "mixed", "unknown"}
 STATUSES = {"ok", "attention", "missing", "invalid", "default", "query-failed", "not-applicable", "running",
-            "not-running", "ambiguous", "unresponsive", "available", "unreadable", "unsupported"}
+            "not-running", "ambiguous", "unresponsive", "available", "unreadable", "unsupported",
+            "outdated", "disabled"}
 METRIC = re.compile(r'^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] metric id=\d{1,10} '
                     r'status=(ok|partial|failed|cancelled|timeout) elapsed_ms=(\d{1,7}) '
                     r'engine=(tencent|aliyun|google_gtx|mymemory|identity|mixed|unknown) cached=([01]) '
@@ -102,7 +103,7 @@ def _event(source: object) -> dict:
         'engine': ENGINES, 'preferredEngine': ENGINES,
         'reason': {'credentials', 'auth', 'network', 'timeout', 'too_long'},
         'kind': {'none', 'input', 'synthesis', 'playback', 'timeout', 'internal', 'cancelled', 'protocol',
-                 'auth', 'config', 'network', 'http', 'parse', 'too_long', 'io', 'empty', 'detect', 'error'},
+                 'auth', 'config', 'network', 'http', 'parse', 'too_long', 'io', 'empty', 'detect', 'error', 'disabled'},
         'stage': {'delivery', 'launch'}, 'presentation': {'panel', 'popup'},
     }.items():
         _enum(result, source, key, allowed)
@@ -119,7 +120,7 @@ def redact_report(report: dict) -> dict:
     report = _mapping(report)
     result = {'schemaVersion': 1, 'scope': 'shareable-offline-metadata', 'residents': {}, 'configs': {}, 'modules': {}, 'logs': {}}
     _enum(result, report, 'status', STATUSES)
-    for name in ('ahk', 'hud', 'caret', 'powerPolicy'):
+    for name in ('ahk', 'hud', 'caret', 'powerPolicy', 'rgb'):
         item = _mapping(_mapping(report.get('residents')).get(name))
         result['residents'][name] = {}
         _enum(result['residents'][name], item, 'status', STATUSES)

@@ -3,7 +3,7 @@
 param()
 $ErrorActionPreference='Stop'
 $repo=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$scripts=@(Get-ChildItem -LiteralPath @((Join-Path $repo 'ahk'),(Join-Path $repo 'shared'),(Join-Path $repo 'tools')) -Filter '*.ps1' -Recurse -File |
+$scripts=@(Get-ChildItem -LiteralPath @((Join-Path $repo 'ahk'),(Join-Path $repo 'scripts'),(Join-Path $repo 'shared'),(Join-Path $repo 'tools')) -Filter '*.ps1' -Recurse -File |
     Where-Object {$_.FullName -notmatch '\\(bin|obj|out|test-out|dist|\.venv[^\\]*|__pycache__)\\'})
 foreach($file in $scripts){
     $tokens=$null;$errors=$null

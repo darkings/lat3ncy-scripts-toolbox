@@ -143,7 +143,7 @@ function Assert-ToolboxReleaseInstalled {
         $expected=if($VerifyBackupState){[string]$entry.BeforeHash}else{[string]$entry.AfterHash}
         # An empty expected hash means the file must be absent: a pruned artifact after
         # installation, or any newly introduced file after a restore.
-        if(-not $expected -or -not $entry.Existed){
+        if(-not $expected){
             if(Test-Path -LiteralPath $path -PathType Leaf){throw "Release installation left an unexpected file: $($entry.Relative)"}
         } elseif(-not(Test-Path -LiteralPath $path -PathType Leaf) -or
             (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $expected){

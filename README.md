@@ -17,14 +17,18 @@
 在仓库目录打开 PowerShell：
 
 ```powershell
-# 首次使用：构建界面和锚点助手，并启动工具箱
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\startup\Rebuild-ToolboxHud.ps1
+# 首次使用：构建并发布 .NET 10 工具集（含 WinUI IME HUD）到 out\
+.\scripts\Build-Toolbox.ps1 -IncludeWinUi
 
-# 以后启动
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\startup\Start-Toolbox.ps1
+# 注册看护任务（toolbox-bg.exe，普通权限）并清理旧版 Theme-* 计划任务（需管理员终端）
+# 如需同时将电源策略守护进程隔离部署到 %ProgramFiles%，追加 -InstallElevatedPowerPolicy
+.\scripts\Install-Toolbox.ps1
+
+# 以后手动启动或重启
+.\tools\raycast-scripts\restart-autohotkey.ps1
 ```
 
-电源、主题和 RGB 的安装按需进行，详见各模块文档。
+主题调度（`ThemeHostedService`）已内置于常驻的 `ImeHudWinUi.exe`，不再依赖 5 个独立计划任务；摇鼠寻标（`CursorSizeHost.exe`）、统一 CLI（`out\toolbox-cli.exe`）与无窗看护启动器（`out\toolbox-bg.exe`）均由 `Toolbox.sln` 构建。电源策略和 RGB 灯光按需启用，详见各模块文档。
 
 ## 打开设置
 

@@ -49,9 +49,9 @@ try {
     $provider={ $processes }.GetNewClosure()
     $main=Join-Path $Repo 'ahk\main.ahk'
     $ahk=Get-ToolboxProcessSnapshot -MainScript $main -ProcessProvider $provider
-    $matches=@($processes | Where-Object {$_.Name -like 'AutoHotkey*.exe' -and (Test-ToolboxMainScriptCommandLine $_.CommandLine $main)})
-    $result.residents.ahk=@{status=$ahk.Status;pids=@($matches | ForEach-Object {[int]$_.ProcessId})}
-    if($matches.Count -gt 1){$result.residents.ahk.status='ambiguous'}
+    $ahkMatches=@($processes | Where-Object {$_.Name -like 'AutoHotkey*.exe' -and (Test-ToolboxMainScriptCommandLine $_.CommandLine $main)})
+    $result.residents.ahk=@{status=$ahk.Status;pids=@($ahkMatches | ForEach-Object {[int]$_.ProcessId})}
+    if($ahkMatches.Count -gt 1){$result.residents.ahk.status='ambiguous'}
     $hudPath=Join-Path $Repo 'tools\ime-hud-winui\out\ImeHudWinUi.exe'
     $hud=@($processes | Where-Object {$_.ExecutablePath -ieq $hudPath})
     Initialize-ToolboxHudProbe
@@ -65,7 +65,7 @@ try {
         (Test-ToolboxScriptCommandLine $_.CommandLine (Join-Path $Repo 'shared\notify\caret-uia.ps1'))
     })
     $caretStatus='query-failed'
-    if($matches.Count -eq 1 -and $caret.Count -eq 1 -and $caret[0].CommandLine -match ('(?:^|\s)-OwnerPid '+$matches[0].ProcessId+'(?:\s|$)')){$caretStatus='running'}
+    if($ahkMatches.Count -eq 1 -and $caret.Count -eq 1 -and $caret[0].CommandLine -match ('(?:^|\s)-OwnerPid '+$ahkMatches[0].ProcessId+'(?:\s|$)')){$caretStatus='running'}
     elseif($caret.Count -gt 1){$caretStatus='ambiguous'}
     elseif(-not $caret.Count -and -not @($processes | Where-Object {$_.Name -eq 'powershell.exe' -and -not $_.CommandLine}).Count){$caretStatus='not-running'}
     $result.residents.caret=@{status=$caretStatus;pids=@($caret | ForEach-Object {[int]$_.ProcessId})}
@@ -79,6 +79,9 @@ try {
     # A failed query never proves absence. Do not export exceptions/command lines.
     foreach($name in @('ahk','hud','caret')) {
         if(-not $result.residents.ContainsKey($name)){$result.residents[$name]=@{status='query-failed';errorType=$_.Exception.GetType().Name}}
+    }
+    if($ResidentsOnly -and -not $result.residents.ContainsKey('rgb')) {
+        $result.residents['rgb']=@{status='query-failed';errorType=$_.Exception.GetType().Name}
     }
     if((Get-ToolboxInstanceMarkerState (Join-Path $Repo 'ahk\main.ahk')) -eq 'present') {
         $result.residents.ahk=@{status='running';pids=@();evidence='instance-marker'}

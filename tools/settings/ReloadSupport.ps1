@@ -1,5 +1,12 @@
 # Fixed settings reload validation helpers. No commands are accepted from state.
-Set-StrictMode -Version Latest
+function ConvertTo-SettingsReloadUtcDateTime {
+    param($Value)
+    if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+    if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+    $text = [string]$Value
+    if ($text -notmatch '(?:Z|[+-]\d\d:\d\d)$') { throw 'reload-timestamp' }
+    return [DateTimeOffset]::Parse($text, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
 function Read-SettingsReloadJson {
     param([string]$Path,[int]$Limit=8192)
     if ((Get-Item -LiteralPath $Path -ErrorAction Stop).Length -gt $Limit) { throw 'reload-state-size' }
@@ -12,8 +19,8 @@ function Get-SettingsRecordingState {
     try{
         $session=Read-SettingsReloadJson $path 16384
         if($session.version -ne 1 -or $session.mode -cne 'Record' -or $session.id -cnotmatch '^[0-9a-f]{32}$'){return 'unknown'}
-        if($session.deadlineUtc -notmatch '(?:Z|[+-]\d\d:\d\d)$'){return 'unknown'}
-        if($Now -ge [DateTimeOffset]::Parse($session.deadlineUtc).ToUnixTimeSeconds()){return 'idle'}
+        $deadlineUtc = ConvertTo-SettingsReloadUtcDateTime $session.deadlineUtc
+        if($Now -ge ([DateTimeOffset]$deadlineUtc).ToUnixTimeSeconds()){return 'idle'}
         $resultPath=Join-Path $Repo '.toolbox-state\capture-result-record.json'
         if(Test-Path -LiteralPath $resultPath){
             $result=Read-SettingsReloadJson $resultPath

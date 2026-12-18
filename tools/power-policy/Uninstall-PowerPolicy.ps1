@@ -9,7 +9,8 @@ if (-not (Test-Path -LiteralPath $engine -PathType Leaf)) {
 }
 
 Write-Host '=== 卸载电源策略 ==='
-& pwsh -NoProfile -ExecutionPolicy Bypass -File $engine -Uninstall
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+& $psExe -NoProfile -ExecutionPolicy Bypass -File $engine -Uninstall
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host ''

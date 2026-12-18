@@ -6,6 +6,14 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'ThemeUtils.ps1')
 if(-not(Test-ThemeFeatureEnabled)){return}
 
+$cliExe = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'out\toolbox-cli.exe'
+if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
+  $cliArgs = @('theme', 'dark')
+  if ($Force) { $cliArgs += '--force' }
+  & $cliExe @cliArgs
+  return
+}
+
 $config = Get-ThemeConfig
 
 # 目标状态判断：不用「是否接近触发时刻」而用「当前时间应该是什么模式」。

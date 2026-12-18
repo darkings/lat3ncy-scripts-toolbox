@@ -17,6 +17,12 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'ThemeUtils.ps1')
 if(-not(Test-ThemeFeatureEnabled)){return}
 
+$cliExe = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'out\toolbox-cli.exe'
+if (Test-Path -LiteralPath $cliExe -PathType Leaf) {
+  & $cliExe theme cursors
+  return
+}
+
 $config = Get-ThemeConfig
 $now = Get-Date
 $schedule = Get-ThemeScheduleTimes -Config $config

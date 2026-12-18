@@ -66,4 +66,14 @@ try {
     Get-ChildItem -LiteralPath $temp -File | Remove-Item -Force
     Remove-Item -LiteralPath $temp
 }
+# Native v2 PowerPolicyHost heartbeat verification
+$script:beat=[pscustomobject]@{version=2;host='PowerPolicyHost.exe';repoRoot='C:\Example\repo';pid=77;creationFileTimeUtc=134395338342388355;updatedUtc=$now.ToString('o')}
+$script:identity=[pscustomobject]@{Status='present';Name='PowerPolicyHost';StartTicks='134395338342388355'}
+$v2snap=Snapshot
+Assert ($v2snap.Status -eq 'running' -and $v2snap.Evidence -eq 'heartbeat' -and $v2snap.ProcessIds[0] -eq 77) 'fresh v2 PowerPolicyHost heartbeat works without CIM'
+$script:identity.StartTicks='999999999999999999'
+Assert ((Snapshot).Status -eq 'query-failed') 'v2 reused PID fails identity check'
+$script:identity.StartTicks='134395338342388355'
+$script:beat.updatedUtc=$now.AddSeconds(-61).ToString('o')
+Assert ((Snapshot).Status -eq 'query-failed') 'stale v2 heartbeat is rejected'
 [Console]::Out.WriteLine('PASS: PowerPolicy heartbeat identity tests')

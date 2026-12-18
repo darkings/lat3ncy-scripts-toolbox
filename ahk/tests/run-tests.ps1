@@ -39,6 +39,12 @@ function Invoke-CheckedProcess
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
   $startInfo.RedirectStandardError = $true
+  if ($PSVersionTable.PSVersion.Major -ge 6 -and ([System.IO.Path]::GetFileName($FilePath) -imatch '^(powershell|python(\d+(\.\d+)*)?)\.exe$'))
+  {
+    $winPsModules = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+    $pfModules = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules' } else { $null }
+    $startInfo.EnvironmentVariables['PSModulePath'] = (@($pfModules, $winPsModules) | Where-Object { $_ }) -join ';'
+  }
   $process = [System.Diagnostics.Process]::Start($startInfo)
   $stdoutTask = $process.StandardOutput.ReadToEndAsync()
   $stderrTask = $process.StandardError.ReadToEndAsync()

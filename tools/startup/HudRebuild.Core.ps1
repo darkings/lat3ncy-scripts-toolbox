@@ -87,11 +87,21 @@ function Invoke-ToolboxHudRebuild {
         [void][IO.Directory]::CreateDirectory($work)
         # All builds/tests happen while the current residents remain running.
         Write-MaintenanceProgress -Stage build -Result running -Repo $repoPath
-        & $BuildCandidate $work | Out-Null
-        $candidate=Assert-ToolboxHudCandidate $repoPath $work
+        try {
+            & $BuildCandidate $work | Out-Null
+            $candidate=Assert-ToolboxHudCandidate $repoPath $work
+        } catch {
+            Write-MaintenanceProgress -Stage build -Result failed -Failure 'build_failed' -Repo $repoPath
+            throw
+        }
         Write-MaintenanceProgress -Stage verify -Result running -Repo $repoPath
-        & $TestCandidate $work | Out-Null
-        $null=Assert-ToolboxHudCandidate $repoPath $work
+        try {
+            & $TestCandidate $work | Out-Null
+            $null=Assert-ToolboxHudCandidate $repoPath $work
+        } catch {
+            Write-MaintenanceProgress -Stage verify -Result failed -Failure 'verify_failed' -Repo $repoPath
+            throw
+        }
         if(Test-MaintenanceCancelRequested $repoPath){
             Clear-MaintenanceCancel $repoPath
             Write-MaintenanceProgress -Stage verify -Result cancelled -Repo $repoPath
@@ -99,7 +109,10 @@ function Invoke-ToolboxHudRebuild {
         }
         $bundle=Join-Path $work 'bundle'
         $changes=@(Get-ToolboxReleaseChanges $bundle $repoPath -PruneDirectory 'tools\ime-hud-winui\out')
-        if($PlanOnly){return [pscustomobject]@{Action='plan';Work=$work;ChangedFiles=@($changes | ForEach-Object {$_.Relative})}}
+        if($PlanOnly){
+            Write-MaintenanceProgress -Stage verify -Result succeeded -Repo $repoPath
+            return [pscustomobject]@{Action='plan';Work=$work;ChangedFiles=@($changes | ForEach-Object {$_.Relative})}
+        }
         $release=Join-Path $repoPath ('.tmp\releases\hud-'+[guid]::NewGuid().ToString('N'))
         $null=Join-ToolboxReleasePath $repoPath ($release.Substring($repoPath.TrimEnd('\').Length).TrimStart('\')+'\probe')
         $manifest=New-ToolboxRelease $bundle $repoPath $release $changes ($candidate.HudSource+':'+$candidate.AnchorSource)

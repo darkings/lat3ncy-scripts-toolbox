@@ -1,4 +1,7 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Lat3ncyToolbox.Core.Config;
@@ -52,13 +55,18 @@ public sealed partial class CaptureService
         bool moduleEnabled = ControlsStore.IsModuleEnabled(_repoRoot, "capture", defaultWhenMissing: true);
         var cfg = TomlDocumentStore.LoadFile(ConfigPath);
         string sec = mode == CaptureMode.Screenshot ? "screenshot" : "record";
-        int defaultTimeout = mode == CaptureMode.Screenshot ? 45 : 300;
+        int defaultTimeout = mode == CaptureMode.Screenshot ? 180 : 1800;
 
         bool enabled = moduleEnabled && cfg.GetBool($"{sec}.enabled", true);
         bool copy = cfg.GetBool($"{sec}.copy_to_clipboard", true);
-        int timeout = Math.Clamp(cfg.GetInt($"{sec}.wait_timeout_seconds", defaultTimeout), 5, 3600);
+        int rawTimeout = cfg.Entries.ContainsKey($"{sec}.wait_timeout_s")
+            ? cfg.GetInt($"{sec}.wait_timeout_s", defaultTimeout)
+            : cfg.GetInt($"{sec}.wait_timeout_seconds", defaultTimeout);
+        int maxTimeout = mode == CaptureMode.Screenshot ? 3600 : 86400;
+        int minTimeout = mode == CaptureMode.Screenshot ? 5 : 30;
+        int timeout = Math.Clamp(rawTimeout, minTimeout, maxTimeout);
         string extraDir = cfg.GetString($"{sec}.extra_directory", "").Trim();
-        string template = cfg.GetString($"{sec}.name_template", "{mode}-{yyyyMMdd-HHmmss}");
+        string template = cfg.GetString($"{sec}.name_template", "{mode}-{yyyyMMdd}-{HHmmss}-{guid8}");
         string afterAction = cfg.GetString($"{sec}.after_action", "none").Trim().ToLowerInvariant();
         if (afterAction is not ("none" or "open" or "reveal")) afterAction = "none";
 
@@ -79,12 +87,15 @@ public sealed partial class CaptureService
         string stem = Path.GetFileNameWithoutExtension(sourceFilePath);
         string modeToken = mode == CaptureMode.Screenshot ? "screenshot" : "record";
 
-        string raw = string.IsNullOrWhiteSpace(template) ? "{mode}-{yyyyMMdd-HHmmss}" : template;
+        string guid = Guid.NewGuid().ToString("N");
+        string raw = string.IsNullOrWhiteSpace(template) ? "{mode}-{yyyyMMdd}-{HHmmss}-{guid8}" : template;
         raw = raw.Replace("{mode}", modeToken, StringComparison.OrdinalIgnoreCase)
                  .Replace("{name}", stem, StringComparison.OrdinalIgnoreCase)
                  .Replace("{yyyyMMdd-HHmmss}", ts.ToString("yyyyMMdd-HHmmss"), StringComparison.Ordinal)
                  .Replace("{yyyyMMdd}", ts.ToString("yyyyMMdd"), StringComparison.Ordinal)
-                 .Replace("{HHmmss}", ts.ToString("HHmmss"), StringComparison.Ordinal);
+                 .Replace("{HHmmss}", ts.ToString("HHmmss"), StringComparison.Ordinal)
+                 .Replace("{guid8}", guid[..8], StringComparison.Ordinal)
+                 .Replace("{guid}", guid, StringComparison.Ordinal);
 
         string safe = InvalidFileCharsRegex().Replace(raw, "_").Trim().Trim('.');
         if (string.IsNullOrEmpty(safe)) safe = $"{modeToken}-{ts:yyyyMMdd-HHmmss}";
@@ -95,15 +106,36 @@ public sealed partial class CaptureService
     public async Task<CaptureOutcome> WatchAndProcessAsync(
         CaptureMode mode,
         string? overrideDirectory = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? sessionId = null)
     {
         var opts = LoadOptions(mode);
         if (!opts.Enabled)
+        {
+            if (sessionId != null)
+                WriteReceipt(mode, sessionId, "stopped", "module_disabled", "off", "off", null, null);
             return new CaptureOutcome("stopped", "module_disabled", "off", "off", null, null);
+        }
+
+        DateTime startUtc = DateTime.UtcNow;
+        DateTime deadlineUtc = startUtc.AddSeconds(opts.WaitTimeoutSeconds);
+        if (sessionId != null)
+        {
+            var session = ReadSessionIfActive(mode, sessionId);
+            if (session == null)
+                return new CaptureOutcome("stopped", "none", "not_attempted", "not_attempted", null, null);
+            startUtc = session.Value.StartedUtc;
+            deadlineUtc = session.Value.DeadlineUtc;
+            opts = session.Value.Options;
+        }
 
         bool needsProcessing = opts.CopyToClipboard || !string.IsNullOrWhiteSpace(opts.ExtraDirectory) || opts.AfterAction != "none";
         if (!needsProcessing)
+        {
+            if (sessionId != null)
+                WriteReceipt(mode, sessionId, "processing_disabled", "none", "off", "off", null, null);
             return new CaptureOutcome("processing_disabled", "none", "off", "off", null, null);
+        }
 
         string watchDir = overrideDirectory ?? GetWatchDirectory(mode);
         Directory.CreateDirectory(watchDir);
@@ -112,25 +144,61 @@ public sealed partial class CaptureService
             ? [".png", ".jpg", ".jpeg"]
             : [".mp4", ".mov", ".mkv"];
 
-        DateTime startUtc = DateTime.UtcNow;
-        DateTime deadlineUtc = startUtc.AddSeconds(opts.WaitTimeoutSeconds);
-        string? found = await WaitForNewFileAsync(watchDir, extensions, startUtc, deadlineUtc, ct);
+        using var sessionWatchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? supersedeMonitor = null;
+        if (sessionId != null)
+        {
+            supersedeMonitor = Task.Run(async () =>
+            {
+                while (!sessionWatchCts.IsCancellationRequested)
+                {
+                    await Task.Delay(350, sessionWatchCts.Token).ConfigureAwait(false);
+                    if (!IsSessionStillCurrent(mode, sessionId))
+                    {
+                        sessionWatchCts.Cancel();
+                        break;
+                    }
+                }
+            }, CancellationToken.None);
+        }
+
+        string? found;
+        try
+        {
+            found = await WaitForNewFileAsync(watchDir, extensions, startUtc, deadlineUtc, sessionWatchCts.Token);
+        }
+        finally
+        {
+            sessionWatchCts.Cancel();
+            if (supersedeMonitor != null) { try { await supersedeMonitor; } catch { } }
+        }
+
         if (found == null)
         {
-            return ct.IsCancellationRequested
-                ? new CaptureOutcome("stopped", "none", "not_attempted", "not_attempted", null, null)
-                : new CaptureOutcome("timeout", "no_file", "not_attempted", "not_attempted", null, null);
+            if (sessionId != null && !IsSessionStillCurrent(mode, sessionId))
+                return new CaptureOutcome("stopped", "none", "not_attempted", "not_attempted", null, null);
+            string st = ct.IsCancellationRequested ? "stopped" : "timeout";
+            string rsn = ct.IsCancellationRequested ? "none" : "no_file";
+            WriteReceipt(mode, sessionId, st, rsn, "not_attempted", "not_attempted", null, null);
+            return new CaptureOutcome(st, rsn, "not_attempted", "not_attempted", null, null);
         }
+
+        if (sessionId != null)
+            WriteReceipt(mode, sessionId, "processing", "none", opts.CopyToClipboard ? "pending" : "off", string.IsNullOrWhiteSpace(opts.ExtraDirectory) ? "off" : "pending", found, null);
 
         int stableMs = mode == CaptureMode.Screenshot ? 80 : 500;
         int stableChecks = mode == CaptureMode.Screenshot ? 1 : 3;
         bool ready = await WaitForFileStableAsync(found, deadlineUtc, stableMs, stableChecks, ct);
         if (!ready)
         {
-            return ct.IsCancellationRequested
-                ? new CaptureOutcome("stopped", "none", "not_attempted", "not_attempted", found, null)
-                : new CaptureOutcome("timeout", "file_not_ready", "not_attempted", "not_attempted", found, null);
+            string st = ct.IsCancellationRequested ? "stopped" : "timeout";
+            string rsn = ct.IsCancellationRequested ? "none" : "file_not_ready";
+            WriteReceipt(mode, sessionId, st, rsn, "not_attempted", "not_attempted", found, null);
+            return new CaptureOutcome(st, rsn, "not_attempted", "not_attempted", found, null);
         }
+
+        if (sessionId != null && !IsSessionStillCurrent(mode, sessionId))
+            return new CaptureOutcome("stopped", "none", "not_attempted", "not_attempted", found, null);
 
         string extraStatus = "off";
         string? extraPath = null;
@@ -164,7 +232,7 @@ public sealed partial class CaptureService
             else if (opts.AfterAction == "reveal") ShellExplorerService.RevealInExplorer(target);
         }
 
-        WriteReceipt(mode, state, "none", clipStatus, extraStatus, found, extraPath);
+        WriteReceipt(mode, sessionId, state, "none", clipStatus, extraStatus, found, extraPath);
         return new CaptureOutcome(state, "none", clipStatus, extraStatus, found, extraPath);
     }
 
@@ -285,26 +353,95 @@ public sealed partial class CaptureService
         return false;
     }
 
-    private void WriteReceipt(CaptureMode mode, string state, string reason, string clip, string extra, string? file, string? extraFile)
+    private (DateTime StartedUtc, DateTime DeadlineUtc, CaptureOptions Options)? ReadSessionIfActive(CaptureMode mode, string sessionId)
     {
         try
         {
-            string name = mode == CaptureMode.Screenshot ? "capture-result-screenshot.json" : "capture-result-record.json";
-            string receiptPath = Path.Combine(RepoLocator.GetStateDirectory(_repoRoot), name);
-            var payload = new
+            string path = Path.Combine(RepoLocator.GetStateDirectory(_repoRoot), $"capture-{mode.ToString().ToLowerInvariant()}.json");
+            if (!File.Exists(path)) return null;
+            string text = AtomicFile.ReadTextBounded(path, 16384);
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("version", out var vEl) || vEl.GetInt32() != 1) return null;
+            if (!root.TryGetProperty("id", out var idEl) || idEl.GetString() != sessionId) return null;
+            if (!root.TryGetProperty("mode", out var mEl) || mEl.GetString() != mode.ToString()) return null;
+
+            DateTime started = DateTimeOffset.Parse(root.GetProperty("startedUtc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).UtcDateTime;
+            DateTime deadline = DateTimeOffset.Parse(root.GetProperty("deadlineUtc").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).UtcDateTime;
+            if (started > DateTime.UtcNow.AddSeconds(5) || deadline <= DateTime.UtcNow || deadline > started.AddSeconds(86400))
+                return null;
+
+            var o = root.GetProperty("options");
+            bool copy = o.TryGetProperty("CopyToClipboard", out var cEl) && cEl.GetBoolean();
+            string extraDir = o.TryGetProperty("ExtraDirectory", out var eEl) ? (eEl.GetString() ?? "") : "";
+            string tmpl = o.TryGetProperty("NameTemplate", out var tEl) ? (tEl.GetString() ?? "{mode}-{yyyyMMdd}-{HHmmss}-{guid8}") : "{mode}-{yyyyMMdd}-{HHmmss}-{guid8}";
+            string after = o.TryGetProperty("AfterAction", out var aEl) ? (aEl.GetString() ?? "none") : "none";
+            int timeout = Math.Max(5, (int)(deadline - started).TotalSeconds);
+            return (started, deadline, new CaptureOptions(true, copy, timeout, extraDir, tmpl, after));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private bool IsSessionStillCurrent(CaptureMode mode, string sessionId)
+    {
+        try
+        {
+            string path = Path.Combine(RepoLocator.GetStateDirectory(_repoRoot), $"capture-{mode.ToString().ToLowerInvariant()}.json");
+            if (!File.Exists(path)) return false;
+            string text = AtomicFile.ReadTextBounded(path, 16384);
+            using var doc = JsonDocument.Parse(text);
+            return doc.RootElement.TryGetProperty("id", out var idEl) && idEl.GetString() == sessionId;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void WriteReceipt(CaptureMode mode, string? sessionId, string state, string reason, string clip, string extra, string? file, string? extraFile)
+    {
+        try
+        {
+            byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(_repoRoot.ToLowerInvariant()));
+            string mutexName = @"Local\ToolboxCaptureCommit-" + Convert.ToHexString(digest);
+            using var mutex = new Mutex(false, mutexName);
+            bool owned = false;
+            try
             {
-                version = 1,
-                id = Guid.NewGuid().ToString("N"),
-                mode = mode.ToString(),
-                state,
-                reason,
-                clipboard = clip,
-                extra_copy = extra,
-                updated_utc = DateTimeOffset.UtcNow.ToString("O"),
-                file = file ?? "",
-                extra_file = extraFile ?? ""
-            };
-            AtomicFile.WriteTextAtomic(receiptPath, JsonSerializer.Serialize(payload));
+                try { owned = mutex.WaitOne(2000); }
+                catch (AbandonedMutexException) { owned = true; }
+                if (!owned) return;
+
+                if (sessionId != null && !IsSessionStillCurrent(mode, sessionId))
+                    return;
+
+                string name = mode == CaptureMode.Screenshot ? "capture-result-screenshot.json" : "capture-result-record.json";
+                string receiptPath = Path.Combine(RepoLocator.GetStateDirectory(_repoRoot), name);
+                string safeFile = file != null && file.Length <= 1024 && !file.Contains('\r') && !file.Contains('\n') ? file : "";
+                string safeExtra = extraFile != null && extraFile.Length <= 1024 && !extraFile.Contains('\r') && !extraFile.Contains('\n') ? extraFile : "";
+                var payload = new
+                {
+                    version = 1,
+                    id = sessionId ?? Guid.NewGuid().ToString("N"),
+                    mode = mode.ToString(),
+                    state,
+                    reason,
+                    clipboard = clip,
+                    extra_copy = extra,
+                    updated_utc = DateTimeOffset.UtcNow.ToString("O"),
+                    file_path = safeFile,
+                    extra_path = safeExtra
+                };
+                AtomicFile.WriteTextAtomic(receiptPath, JsonSerializer.Serialize(payload));
+            }
+            finally
+            {
+                if (owned) mutex.ReleaseMutex();
+            }
         }
         catch { }
     }

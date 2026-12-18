@@ -429,6 +429,45 @@ internal static class Program
                 Assert(st.RootElement.GetProperty("components").GetArrayLength() == 5, "Expected 5 resident components");
                 Assert(st.RootElement.GetProperty("commit").GetString()!.Length == 40, "Expected 40-hex git commit SHA");
             });
+
+            await RunAsync("CaptureService session-correlated watch writes receipt readable by CaptureActivityService", async () =>
+            {
+                string repo = Path.Combine(tempRoot, "cap-watch-repo");
+                string watchDir = Path.Combine(repo, "watch");
+                string extraDir = Path.Combine(repo, "extra");
+                string stateDir = Path.Combine(repo, ".toolbox-state");
+                Directory.CreateDirectory(watchDir);
+                Directory.CreateDirectory(stateDir);
+                string tok = "fedcba9876543210fedcba9876543210";
+                var started = DateTimeOffset.UtcNow;
+                var deadline = started.AddSeconds(10);
+                File.WriteAllText(Path.Combine(stateDir, "capture-screenshot.json"),
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        version = 1,
+                        id = tok,
+                        mode = "Screenshot",
+                        startedUtc = started.ToString("O"),
+                        deadlineUtc = deadline.ToString("O"),
+                        options = new
+                        {
+                            CopyToClipboard = false,
+                            ExtraDirectory = extraDir,
+                            NameTemplate = "{mode}-{guid8}",
+                            AfterAction = "none"
+                        }
+                    }));
+
+                var svc = new CaptureService(repo);
+                var watchTask = svc.WatchAndProcessAsync(CaptureMode.Screenshot, watchDir, sessionId: tok);
+                await Task.Delay(150);
+                File.WriteAllBytes(Path.Combine(watchDir, "shot.png"), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]);
+                var outcome = await watchTask;
+                Assert(outcome.State == "completed" && outcome.ExtraCopy == "success" && !string.IsNullOrEmpty(outcome.ExtraPath), $"Unexpected outcome: {outcome}");
+
+                string snap = CaptureActivityService.GetSnapshotJson(repo);
+                Assert(snap.Contains("\"state\":\"completed\"") && snap.Contains("\"has_file\":true"), $"Activity service did not read receipt: {snap}");
+            });
         }
         finally
         {

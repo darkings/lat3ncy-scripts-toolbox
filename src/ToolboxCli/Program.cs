@@ -164,7 +164,8 @@ internal static class Program
         if (sub == "watch")
         {
             string? dir = GetOption(args, "--dir");
-            var outcome = await svc.WatchAndProcessAsync(mode, dir);
+            string? sessionId = GetOption(args, "--session-id");
+            var outcome = await svc.WatchAndProcessAsync(mode, dir, sessionId: sessionId);
             Console.WriteLine(JsonSerializer.Serialize(outcome));
             return outcome.State is "completed" or "partial" or "processing_disabled" or "stopped" ? 0 : 1;
         }

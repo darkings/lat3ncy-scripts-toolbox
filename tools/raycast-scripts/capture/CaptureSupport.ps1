@@ -124,11 +124,18 @@ function Test-ToolboxCaptureSession {
 }
 function Start-ToolboxCaptureWatcher {
     param([string]$Repo,[ValidateSet('Screenshot','Record')][string]$Mode,[string]$SessionId)
-    $watcher=Join-Path $Repo 'tools\raycast-scripts\capture\watch-save.ps1'
-    # Only fixed script/mode and a validated GUID enter the command line.
+    # Only fixed executable/mode and a validated GUID enter the command line.
     if($SessionId -cnotmatch '^[0-9a-f]{32}$'){throw 'capture-session-id'}
-    $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $info.Arguments='-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "'+$watcher+'" -Mode '+$Mode+' -SessionId '+$SessionId
+    $cliExe=Join-Path $Repo 'out\toolbox-cli.exe'
+    $info=[Diagnostics.ProcessStartInfo]::new()
+    if(Test-Path -LiteralPath $cliExe -PathType Leaf){
+        $info.FileName=$cliExe
+        $info.Arguments='capture watch --repo "'+$Repo+'" --mode '+$Mode+' --session-id '+$SessionId
+    } else {
+        $watcher=Join-Path $Repo 'tools\raycast-scripts\capture\watch-save.ps1'
+        $info.FileName=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $info.Arguments='-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "'+$watcher+'" -Mode '+$Mode+' -SessionId '+$SessionId
+    }
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true
     $process=[Diagnostics.Process]::Start($info);$process.Dispose()
 }

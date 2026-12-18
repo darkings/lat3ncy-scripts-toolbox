@@ -91,3 +91,12 @@ if ($InstallElevatedPowerPolicy) {
     Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
     Write-Host "[OK] Staged & registered elevated PowerPolicy -> $stagedExe" -ForegroundColor Green
 }
+
+# 4) Enable repo-local git post-merge hook so `git pull` auto-rebuilds when C# sources change
+$hooksDir = Join-Path $repoRoot '.githooks'
+if ((Test-Path -LiteralPath $hooksDir -PathType Container) -and (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+    & git.exe -C $repoRoot config core.hooksPath .githooks 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[OK] Enabled git core.hooksPath = .githooks (auto-deploy on C# pull)" -ForegroundColor Green
+    }
+}

@@ -24,14 +24,16 @@ class ToolboxReload {
             id := match[1]
             if id = this.LastId
                 return
-            this.LastId := id
             ; LastId lives in memory only. After an AHK restart an already completed
             ; request must not start another worker, which would only exit.
-            if this.Completed(repo, id)
+            if this.Completed(repo, id) {
+                this.LastId := id
                 return
+            }
             worker := repo "\tools\settings\Reload-Settings.ps1"
             command := '"' A_WinDir '\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' worker '" -RequestId ' id
             proc := ProcessNoWindow.StartProcess(command)
+            this.LastId := id
             ; Do not terminate an in-flight restart when the settings/HUD closes.
             DllCall("CloseHandle", "Ptr", proc.hThread)
             DllCall("CloseHandle", "Ptr", proc.hProcess)

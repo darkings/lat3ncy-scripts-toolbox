@@ -258,6 +258,7 @@ class TranslateSelectedText {
         job := ""
         files := 0
         panelOpened := false
+        retryHeld := IsObject(retryOwner)
         try {
             this.ScavengeRequests()
             files := TranslationRequestFiles(this.RequestRoot(), this.RepoDir())
@@ -279,6 +280,11 @@ class TranslateSelectedText {
             ; 非等待启动：热键线程立刻返回，翻译在子进程里跑，AHK 定时器不受阻。
             job := ProcessNoWindow.StartAsync(cmd, "", this.ProcessTimeoutMs, true)
         } catch as err {
+            if (retryHeld && IsObject(retryOwner)) {
+                retryOwner.Holds := Max(0, retryOwner.Holds - 1)
+                if !this.KeepsResume(retryOwner)
+                    retryOwner.Cleanup(false)
+            }
             if IsObject(files) {
                 files.Busy := false
                 files.Cleanup(this.KeepsResume(files))
@@ -290,12 +296,6 @@ class TranslateSelectedText {
                 this.Workflow.Failed(requestId)
             this.ShowError("翻译失败")
             return
-        } finally {
-            if IsObject(retryOwner) {
-                retryOwner.Holds -= 1
-                if !this.KeepsResume(retryOwner)
-                    retryOwner.Cleanup(false)
-            }
         }
 
         task := {
@@ -306,7 +306,8 @@ class TranslateSelectedText {
             panelOpened: panelOpened,
             dismissed: false,
             started: A_TickCount,
-            keepSourceOnError: keepSourceOnError
+            keepSourceOnError: keepSourceOnError,
+            retryHeldOwner: retryHeld ? retryOwner : 0
         }
         task.resumeFile := resumeFile
         task.files := files
@@ -357,6 +358,11 @@ class TranslateSelectedText {
     }
 
     static CleanupTaskFiles(task) {
+        if task.HasOwnProp("retryHeldOwner") && IsObject(task.retryHeldOwner) {
+            held := task.retryHeldOwner
+            task.retryHeldOwner := 0
+            held.Holds := Max(0, held.Holds - 1)
+        }
         if task.HasOwnProp("files") {
             task.files.Busy := false
             clean := task.files.Cleanup(this.KeepsResume(task.files))

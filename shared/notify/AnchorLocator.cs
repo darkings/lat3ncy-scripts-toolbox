@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -246,8 +247,8 @@ namespace Lat3ncyToolbox
             int lastY = int.MinValue;
             int lastHeight = int.MinValue;
             string lastSource = "";
-            int deadline = Environment.TickCount + duration;
-            while (Environment.TickCount < deadline)
+            Stopwatch watchTimer = Stopwatch.StartNew();
+            while (watchTimer.ElapsedMilliseconds < duration)
             {
                 IntPtr foreground = GetForegroundWindow();
                 if (foreground != IntPtr.Zero && foreground != target
@@ -556,17 +557,20 @@ namespace Lat3ncyToolbox
             if (root == null)
                 return null;
 
-            AutomationElement focused = FindByKeyboardFocus(root, 0, 24);
+            int focusBudget = 256;
+            AutomationElement focused = FindByKeyboardFocus(root, 0, ref focusBudget);
             if (focused != null)
                 return focused;
 
-            return FindTextPatternElement(root, 0, 24);
+            int textBudget = 256;
+            return FindTextPatternElement(root, 0, ref textBudget);
         }
 
-        private static AutomationElement FindByKeyboardFocus(AutomationElement element, int depth, int budget)
+        private static AutomationElement FindByKeyboardFocus(AutomationElement element, int depth, ref int budget)
         {
             if (element == null || depth > 6 || budget <= 0)
                 return null;
+            budget--;
             try
             {
                 // 不要用 IsKeyboardFocusable 过滤：Chromium 的元素经常报 false。
@@ -583,17 +587,18 @@ namespace Lat3ncyToolbox
                 return null;
             }
 
-            return WalkChildren(element, depth, budget, true);
+            return WalkChildren(element, depth, ref budget, true);
         }
 
-        private static AutomationElement FindTextPatternElement(AutomationElement element, int depth, int budget)
+        private static AutomationElement FindTextPatternElement(AutomationElement element, int depth, ref int budget)
         {
             if (element == null || depth > 6 || budget <= 0)
                 return null;
+            budget--;
             if (SupportsTextPattern(element))
                 return element;
 
-            return WalkChildren(element, depth, budget, false);
+            return WalkChildren(element, depth, ref budget, false);
         }
 
         /// <summary>
@@ -609,14 +614,16 @@ namespace Lat3ncyToolbox
             // 是 64×64×…，而 UIA 跨进程每节点是 ms 级 —— 卡住调用方的风险没有上界。
             // 512 远高于「找到文本控件」的实际规模，只在病态树上才会触发。
             int budget = 512;
-            return FindEditElementCore(root, 0, ref budget, null);
+            AutomationElement first = null;
+            AutomationElement focused = FindEditElementCore(root, 0, ref budget, ref first);
+            return focused ?? first;
         }
 
         private static AutomationElement FindEditElementCore(
-            AutomationElement element, int depth, ref int budget, AutomationElement first)
+            AutomationElement element, int depth, ref int budget, ref AutomationElement first)
         {
             if (element == null || depth > 8 || budget <= 0)
-                return first;
+                return null;
             budget--;
             try
             {
@@ -632,7 +639,7 @@ namespace Lat3ncyToolbox
             }
             catch (Exception)
             {
-                return first;
+                return null;
             }
 
             TreeWalker walker = TreeWalker.ControlViewWalker;
@@ -643,15 +650,14 @@ namespace Lat3ncyToolbox
             }
             catch (Exception)
             {
-                return first;
+                return null;
             }
 
             while (child != null && budget > 0)
             {
-                AutomationElement hit = FindEditElementCore(child, depth + 1, ref budget, first);
-                if (hit != null && hit != first)
-                    return hit;
-                first = hit ?? first;
+                AutomationElement focused = FindEditElementCore(child, depth + 1, ref budget, ref first);
+                if (focused != null)
+                    return focused;
                 try
                 {
                     child = walker.GetNextSibling(child);
@@ -661,10 +667,10 @@ namespace Lat3ncyToolbox
                     break;
                 }
             }
-            return first;
+            return null;
         }
 
-        private static AutomationElement WalkChildren(AutomationElement element, int depth, int budget, bool focusLookup)
+        private static AutomationElement WalkChildren(AutomationElement element, int depth, ref int budget, bool focusLookup)
         {
             TreeWalker walker = TreeWalker.ControlViewWalker;
             AutomationElement child;
@@ -677,12 +683,11 @@ namespace Lat3ncyToolbox
                 return null;
             }
 
-            int remaining = budget;
-            while (child != null && remaining > 0)
+            while (child != null && budget > 0)
             {
                 AutomationElement hit = focusLookup
-                    ? FindByKeyboardFocus(child, depth + 1, remaining - 1)
-                    : FindTextPatternElement(child, depth + 1, remaining - 1);
+                    ? FindByKeyboardFocus(child, depth + 1, ref budget)
+                    : FindTextPatternElement(child, depth + 1, ref budget);
                 if (hit != null)
                     return hit;
                 try
@@ -693,7 +698,6 @@ namespace Lat3ncyToolbox
                 {
                     break;
                 }
-                remaining--;
             }
             return null;
         }
@@ -807,6 +811,16 @@ namespace Lat3ncyToolbox
                 if (ime == IntPtr.Zero)
                 {
                     s_immReason = "no-ime-window";
+                    return none;
+                }
+
+                uint imePid;
+                GetWindowThreadProcessId(ime, out imePid);
+                if (imePid != (uint)Process.GetCurrentProcess().Id)
+                {
+                    // WM_IME_CONTROL(IMC_GETCOMPOSITIONWINDOW) 不做跨进程结构体封送，
+                    // 传入本地栈指针会导致远程进程向无效虚拟地址写 28 字节引发内存破坏/AV。
+                    s_immReason = "cross-process-imc-unsafe";
                     return none;
                 }
 

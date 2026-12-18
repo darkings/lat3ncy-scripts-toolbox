@@ -73,18 +73,54 @@ class SmartPaste {
             if (WinGetClass("ahk_id " activeHwnd) != "CabinetWClass")
                 return ""
 
+            activeTab := 0
+            try activeTab := ControlGetHwnd("ShellTabWindowClass1", activeHwnd)
+
+            fallbackPath := ""
             for window in ComObject("Shell.Application").Windows {
                 try {
-                    if (window.HWND != activeHwnd)
+                    if (Integer(window.HWND) != Integer(activeHwnd))
                         continue
                     path := window.Document.Folder.Self.Path
-                    return InStr(FileExist(path), "D") ? path : ""
+                    if !InStr(FileExist(path), "D")
+                        continue
+                    if !activeTab
+                        return path
+                    if (fallbackPath = "")
+                        fallbackPath := path
+                    if (this.GetShellWindowTabHwnd(window) = activeTab)
+                        return path
                 }
             }
+            return fallbackPath
         } catch {
             return ""
         }
         return ""
+    }
+
+    static GetShellWindowTabHwnd(window) {
+        try {
+            isp := ComObjQuery(window, "{6D5140C1-7436-11CE-8034-00AA006009FA}") ; IID_IServiceProvider
+            if !isp
+                return 0
+            sid := Buffer(16), iid := Buffer(16)
+            DllCall("Ole32\CLSIDFromString", "WStr", "{4C96BE40-915C-11CF-99D3-00AA004AE837}", "Ptr", sid)
+            DllCall("Ole32\CLSIDFromString", "WStr", "{000214E2-0000-0000-C000-000000000046}", "Ptr", iid)
+            shellBrowser := 0
+            hr := ComCall(3, isp, "Ptr", sid, "Ptr", iid, "Ptr*", &shellBrowser)
+            if (hr != 0 || !shellBrowser)
+                return 0
+            tabHwnd := 0
+            try {
+                ComCall(3, shellBrowser, "Ptr*", &tabHwnd)
+            } finally {
+                ObjRelease(shellBrowser)
+            }
+            return Integer(tabHwnd)
+        } catch {
+            return 0
+        }
     }
 
     static DirectoryFromCopiedPath(value) {
@@ -209,24 +245,15 @@ class SmartPaste {
         } catch as probeError {
             destination := ""
         }
-        if !destination {
+        if !destination && !isZed {
             try {
                 destination := this.GetCurrentFileParentDirectory()
             } catch as probeError {
                 destination := ""
             }
         }
-        if !destination && isZed {
-            try {
-                Send "{Up}"
-                Sleep 50
-                destination := this.GetCopyPathSelectedDirectory(copyPathShortcut)
-            } catch as probeError {
-                destination := ""
-            }
-        }
 
-        ; 探测不到目录时按原生粘贴处理，不再报失败。
+        ; 探测不到目录时按原生粘贴处理，不再向 Zed/终端发送破坏性 {Up} 或 ^k p。
         if destination
             this.SaveClipboardImage(destination)
         else
@@ -234,6 +261,22 @@ class SmartPaste {
     }
 
     static SaveClipboardImage(destination) {
+        ; 优先使用原生 .NET 10 toolbox-cli.exe（~30ms，零 PowerShell 冷启动）。
+        cliExe := A_ScriptDir "\..\out\toolbox-cli.exe"
+        if FileExist(cliExe) {
+            fileName := "clipboard-" FormatTime(, "yyyyMMdd-HHmmss") "-" SubStr(this.NewGuid(), 1, 6) ".png"
+            outPath := RTrim(destination, "\") "\" fileName
+            cmd := this.QuoteArgument(cliExe) " clipboard-save-image --out " this.QuoteArgument(outPath)
+            try {
+                exitCode := ProcessNoWindow.RunWait(cmd, "", this.HelperTimeoutMs)
+                if (exitCode = 0 && FileExist(outPath)) {
+                    Notify.State("✓", "已保存 " fileName)
+                    return true
+                }
+            } catch {
+            }
+        }
+
         helperPath := this.EnsureHelperAvailable()
 
         processId := DllCall("Kernel32\GetCurrentProcessId", "UInt")
@@ -265,7 +308,7 @@ class SmartPaste {
             return false
         } finally {
             if FileExist(resultFile)
-                FileDelete resultFile
+                try FileDelete resultFile
         }
     }
 

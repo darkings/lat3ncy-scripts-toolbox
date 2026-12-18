@@ -108,12 +108,17 @@ def apply_action(mode: str, action: str) -> dict:
     if action == 'open':
         os.startfile(str(path))  # type: ignore[attr-defined]
     elif action == 'reveal':
-        subprocess.Popen(['explorer', '/select,"' + str(path) + '"'])
+        cli = ROOT / 'out' / 'toolbox-cli.exe'
+        if cli.is_file():
+            subprocess.Popen([str(cli), 'reveal', str(path)], creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            subprocess.Popen(['explorer.exe', '/select,', str(path)])
     else:
         script = ROOT / 'tools' / 'raycast-scripts' / 'capture' / 'Apply-CaptureResult.ps1'
         host = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         subprocess.run([str(host), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(script),
-                        '-Path', str(path), '-Mode', mode], check=True, timeout=20)
+                        '-Path', str(path), '-Mode', mode], check=True, timeout=20, capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
     return {'status': 'ok', 'applied': action}
 
 def main() -> int:

@@ -14,8 +14,8 @@ $repo=Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
 $session=Read-ToolboxCaptureSession $repo $Mode $SessionId
 if(-not $session){exit 0}
 $options=$session.options
-if(-not $options.CopyToClipboard -and -not $options.ExtraDirectory){exit 0}
-$since=[DateTime]::Parse($session.startedUtc).ToUniversalTime();$deadline=[DateTime]::Parse($session.deadlineUtc).ToUniversalTime()
+if(-not $options.CopyToClipboard -and -not $options.ExtraDirectory -and $options.AfterAction -eq 'none'){exit 0}
+$since=ConvertTo-ToolboxCaptureUtcDateTime $session.startedUtc;$deadline=ConvertTo-ToolboxCaptureUtcDateTime $session.deadlineUtc
 $isCurrent={Test-ToolboxCaptureSession $repo $Mode $SessionId}.GetNewClosure()
 if($Mode -eq 'Screenshot'){
     $pictures=[Environment]::GetFolderPath('MyPictures')
@@ -33,7 +33,9 @@ if(-not $file){
     exit 0
 }
 Set-ToolboxCaptureResult $repo $Mode $SessionId processing none pending pending
-if(-not (Wait-ToolboxCaptureStable $file.FullName $deadline $isCurrent)){
+$stablePollMs=if($Mode -eq 'Screenshot'){80}else{500}
+$stableChecks=if($Mode -eq 'Screenshot'){1}else{3}
+if(-not (Wait-ToolboxCaptureStable $file.FullName $deadline $isCurrent $stablePollMs $stableChecks)){
     if([DateTime]::UtcNow -ge $deadline){Set-ToolboxCaptureResult $repo $Mode $SessionId timeout file_not_ready}
     else{Set-ToolboxCaptureResult $repo $Mode $SessionId stopped module_disabled}
     exit 0

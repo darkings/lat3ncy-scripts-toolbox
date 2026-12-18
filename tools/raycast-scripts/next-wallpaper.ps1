@@ -20,6 +20,11 @@ trap {
 }
 
 $repositoryRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$nativeCli = Join-Path $repositoryRoot 'out\toolbox-cli.exe'
+if (Test-Path -LiteralPath $nativeCli -PathType Leaf) {
+  & $nativeCli theme next-wallpaper --repo $repositoryRoot | Out-Null
+  exit $LASTEXITCODE
+}
 $themeRoot = Join-Path $repositoryRoot 'tools\theme-scheduler'
 $themeUtils = Join-Path $themeRoot 'ThemeUtils.ps1'
 if (-not (Test-Path -LiteralPath $themeUtils -PathType Leaf)) {

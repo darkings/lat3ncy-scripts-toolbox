@@ -70,7 +70,11 @@ def save(provider: str, changes: object, revision: str, *, clear: bool = False) 
         raw = config.read_bytes(path)
         if config.revision(raw) != revision: raise CredentialError('settings_changed_reload')
         current, _ = config.entries(raw.decode('utf-8-sig'), 'translate')
-        if not clear and any(not str(updates.get(provider + '.' + name, current.get(provider + '.' + name, ''))).strip() for name in allowed):
+        if not clear and any(
+            not (isinstance(val := updates.get(provider + '.' + name, current.get(provider + '.' + name, '')), str)
+                 and bool(val.strip()))
+            for name in allowed
+        ):
             raise CredentialError('invalid_credentials_pair')
         updated = config.render(raw, 'translate', updates)
         temporary = path.with_name('.toolbox-config-' + uuid.uuid4().hex + '.tmp')

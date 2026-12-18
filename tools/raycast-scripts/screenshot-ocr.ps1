@@ -164,11 +164,65 @@ if ($mode -eq 'rapidocr')
   $resultFile = Join-Path $env:TEMP (
     'lat3ncy-ocr-result-{0}.txt' -f [guid]::NewGuid().ToString('N')
   )
+  $notifyMode = Get-ToolboxRaycastNotifyMode
+
+  # 优先复用按需常驻的本地 OCR 守护进程（免去 WMI + Python + ONNX 模型冷启动，~5ms 交付）。
+  $daemonHit = $false
+  $daemonState = Join-Path $env:LOCALAPPDATA 'lat3ncy-toolbox\ocr-daemon.json'
+  if (Test-Path -LiteralPath $daemonState -PathType Leaf)
+  {
+    $client = $null
+    try
+    {
+      $info = Get-Content -LiteralPath $daemonState -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($info -and $info.port -and $info.token)
+      {
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $connectTask = $client.ConnectAsync('127.0.0.1', [int]$info.port)
+        if ($connectTask.Wait(80) -and $client.Connected)
+        {
+          $client.ReceiveTimeout = 250
+          $client.SendTimeout = 250
+          $stream = $client.GetStream()
+          $payload = (@{
+            token = [string]$info.token
+            action = 'ocr_clipboard'
+            result_file = $resultFile
+            notify_mode = $notifyMode
+          } | ConvertTo-Json -Compress) + "`n"
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+          $stream.Write($bytes, 0, $bytes.Length)
+          $stream.Flush()
+          $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
+          $replyLine = $reader.ReadLine()
+          if ($replyLine)
+          {
+            $reply = $replyLine | ConvertFrom-Json
+            if ($reply -and $reply.ok -and $reply.accepted)
+            {
+              $daemonHit = $true
+              Write-OcrDebug ('daemon hit port={0} mode={1}' -f $info.port, $notifyMode)
+            }
+          }
+        }
+      }
+    } catch {
+      Write-OcrDebug ('daemon miss: {0}' -f $_.Exception.Message)
+    } finally {
+      if ($client) { try { $client.Close() } catch {} }
+    }
+  }
+
+  if ($daemonHit)
+  {
+    Write-OcrDebug 'ps1 exit (daemon)'
+    exit 0
+  }
+
   Write-OcrDebug ('ps1 mode=rapidocr user={0} python={1} result={2}' -f $env:USERNAME, $pythonExe, $resultFile)
 
   $prefixLine = if ($hostPrefix.Count) { ($hostPrefix -join ' ') + ' ' } else { '' }
-  $notifyMode = Get-ToolboxRaycastNotifyMode
-  $cmdLine = '"{0}" {1}"{2}" --no-screenshot --result-file "{3}" --notify-mode {4}' -f $pythonExe, $prefixLine, $ocrScript, $resultFile, $notifyMode
+  $cmdLine = '"{0}" {1}"{2}" --daemon-run --no-screenshot --result-file "{3}" --notify-mode {4}' -f $pythonExe, $prefixLine, $ocrScript, $resultFile, $notifyMode
   $spawned = $false
   try
   {
@@ -185,7 +239,7 @@ if ($mode -eq 'rapidocr')
     try
     {
       $started = Start-Process -FilePath $pythonExe `
-        -ArgumentList ($hostPrefix + @(('"{0}"' -f $ocrScript), '--no-screenshot', '--result-file', ('"{0}"' -f $resultFile), '--notify-on-done')) `
+        -ArgumentList ($hostPrefix + @(('"{0}"' -f $ocrScript), '--daemon-run', '--no-screenshot', '--result-file', ('"{0}"' -f $resultFile), '--notify-mode', $notifyMode)) `
         -PassThru
       Write-OcrDebug ('fallback start-process pid={0}' -f $started.Id)
     } catch

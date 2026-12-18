@@ -23,27 +23,34 @@ def capture_text(baseline: int, timeout: float, *, image_file: str = '', progres
         return 'cancelled', ''
     import ocr
     from PIL import Image, ImageGrab
-    engine = ocr.load_engine()
+    daemon_extract = getattr(ocr, 'request_daemon_extract', None)
     if image_file:
+        if progress:
+            progress()
+        if callable(daemon_extract):
+            daemon_text = daemon_extract(image_file)
+            if daemon_text is not None:
+                return ('ok' if daemon_text else 'empty'), daemon_text
+        engine = ocr.load_engine()
         with Image.open(image_file) as image:
-            if progress:
-                progress()
             text = ocr.extract_text(engine, image.convert('RGB'))
         return ('ok' if text else 'empty'), text
+    engine = ocr.load_engine()
     deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
-        image = ImageGrab.grabclipboard()
-        if isinstance(image, Image.Image) and ocr._clipboard_sequence() != baseline:
-            try:
-                if progress:
-                    progress()
-                text = ocr.extract_text(engine, image)
-            finally:
-                image.close()
-            return ('ok' if text else 'empty'), text
-        if isinstance(image, Image.Image):
-            image.close()
-        time.sleep(.15)
+        seq = ocr._clipboard_sequence()
+        if seq != baseline:
+            image = ImageGrab.grabclipboard()
+            if isinstance(image, Image.Image):
+                try:
+                    if progress:
+                        progress()
+                    text = ocr.extract_text(engine, image)
+                finally:
+                    image.close()
+                return ('ok' if text else 'empty'), text
+            baseline = seq
+        time.sleep(.06)
     return 'cancelled', ''
 
 

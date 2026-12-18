@@ -34,14 +34,17 @@ def _bundle_dir() -> Path:
     return _app_dir()
 
 
-# 源码模式：lib_hid/hid.pyd 必须排在 lib/hid（缺 hidapi.dll 的 ctypes 包）前面
-# 冻结后 hid.pyd 已打进包，不要再改 sys.path
+# 优先使用零依赖纯 ctypes Win32 HID 驱动（无需 hid.pyd 与 PyInstaller hi75.exe）；
+# 若显式需要或非 Windows 平台，则回退到 cython hidapi (`lib_hid/hid.pyd`)。
 if not _frozen():
     _hid_lib = str(_app_dir() / "lib_hid")
     if _hid_lib not in sys.path:
         sys.path.insert(0, _hid_lib)
 
-import hid  # noqa: E402  # cython hidapi：hid.device() / hid.enumerate()
+try:
+    import hi75_native as hid  # noqa: E402
+except Exception:
+    import hid  # noqa: E402  # cython hidapi：hid.device() / hid.enumerate()
 
 VID = 0x258A
 PID = 0x010C

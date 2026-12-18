@@ -61,5 +61,5 @@ if (-not (Get-Process -Name 'SnippingTool' -ErrorAction SilentlyContinue))
   exit 1
 }
 
-if($options.CopyToClipboard -or $options.ExtraDirectory){Start-ToolboxCaptureWatcher -Repo $repositoryRoot -Mode Record -SessionId $session.id}
+if($options.CopyToClipboard -or $options.ExtraDirectory -or ($options.AfterAction -and $options.AfterAction -ne 'none')){Start-ToolboxCaptureWatcher -Repo $repositoryRoot -Mode Record -SessionId $session.id}
 exit 0

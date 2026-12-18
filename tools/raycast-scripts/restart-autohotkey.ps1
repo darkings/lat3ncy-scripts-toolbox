@@ -205,7 +205,7 @@ catch
 
 if (-not $started)
 {
-  Start-Process -FilePath $autoHotkey -ArgumentList @($resolvedMainScript) -WorkingDirectory $workingDirectory -ErrorAction Stop
+  Start-Process -FilePath $autoHotkey -ArgumentList @((ConvertTo-ToolboxCommandLineArgument $resolvedMainScript)) -WorkingDirectory $workingDirectory -ErrorAction Stop
 }
 
 Start-Sleep -Milliseconds 600

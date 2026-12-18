@@ -367,8 +367,11 @@ def load_config(config_path: str | None = None) -> dict:
             log_error(get_logger(), "加载配置文件失败，使用默认配置", e)
 
     # Only allowlisted non-secret preferences overlay the default module TOML.
-    from toolbox_preferences import apply_overlay
-    default_config = apply_overlay("tts", default_config, config_path)
+    from toolbox_preferences import PreferenceError, apply_overlay
+    try:
+        default_config = apply_overlay("tts", default_config, config_path)
+    except PreferenceError as e:
+        log_error(get_logger(), "加载工具箱偏好覆盖失败，保留模块配置", e)
 
     default_config["concurrency"] = _clamp_int(
         default_config.get("concurrency", 2), 2, 1, 10, "concurrency"
@@ -568,9 +571,11 @@ async def synthesize_winrt_segment(
         try:
             with open(temp_file, "wb") as f:
                 f.write(buf)
-            if os.path.exists(cache_path):
-                os.remove(cache_path)
-            shutil.move(temp_file, cache_path)
+            try:
+                os.replace(temp_file, cache_path)
+            except PermissionError:
+                if not (os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0):
+                    raise
         finally:
             if os.path.exists(temp_file):
                 try:
@@ -605,9 +610,11 @@ async def synthesize_edge_segment(
         try:
             await communicate.save(temp_file)
             if os.path.isfile(temp_file) and os.path.getsize(temp_file) > 0:
-                if os.path.exists(cache_path):
-                    os.remove(cache_path)
-                shutil.move(temp_file, cache_path)
+                try:
+                    os.replace(temp_file, cache_path)
+                except PermissionError:
+                    if not (os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0):
+                        raise
                 return True
             return False
         finally:
@@ -709,6 +716,33 @@ async def synthesize_one_segment(
             )
             return
 
+        # 优先尝试离线神经语音 sherpa-onnx (Kokoro-82M / Piper)（当已安装模型时自动启用）。
+        sherpa_ok = False
+        if engine in ("auto", "sherpa"):
+            sherpa_key = compute_cache_key(seg_text, "sherpa-v1:" + lang + ":" + voice, rate, pitch, volume)
+            sherpa_path = os.path.join(os.path.dirname(cache_path), sherpa_key + ".wav")
+            if os.path.isfile(sherpa_path) and os.path.getsize(sherpa_path) > 44:
+                resolved_path = sherpa_path
+                sherpa_ok = True
+            else:
+                sherpa_ok = await synthesize_sherpa_segment(seg_text, lang, sherpa_path, log_text=log_text)
+                if sherpa_ok:
+                    resolved_path = sherpa_path
+            if sherpa_ok:
+                result_files[idx] = resolved_path
+                log_segment_result(
+                    logger,
+                    idx,
+                    lang,
+                    seg_text,
+                    cached=False,
+                    engine_label="本地 Sherpa-ONNX",
+                    voice=voice or "kokoro",
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                    log_text=log_text,
+                )
+                return
+
         backend, used_voice = synthesis_target(engine, voice, lang)
         is_winrt = backend == "winrt"
         resolved_path = cache_path
@@ -804,6 +838,85 @@ async def synthesize_one_segment(
         ready_events[idx].set()
 
 
+async def synthesize_sherpa_segment(
+    seg_text: str,
+    lang: str,
+    cache_path: str,
+    *,
+    log_text: bool = False,
+) -> bool:
+    """使用离线神经语音 sherpa-onnx（Kokoro-82M 多语种或 Piper）合成 WAV。未安装模型时静默返回 False 回退。"""
+    model_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "sherpa")
+    kokoro_model = os.path.join(model_dir, "model.int8.onnx")
+    if not os.path.isfile(kokoro_model):
+        kokoro_model = os.path.join(model_dir, "model.onnx")
+    voices_bin = os.path.join(model_dir, "voices.bin")
+    tokens_txt = os.path.join(model_dir, "tokens.txt")
+    if not (os.path.isfile(kokoro_model) and os.path.isfile(voices_bin) and os.path.isfile(tokens_txt)):
+        return False
+
+    try:
+        import sherpa_onnx  # type: ignore[import-not-found]
+        import wave
+    except ImportError:
+        return False
+
+    logger = get_logger()
+    temp_file = unique_temp_path(cache_path, ".wav")
+    try:
+        data_dir = os.path.join(model_dir, "espeak-ng-data")
+        dict_dir = os.path.join(model_dir, "dict")
+        lexicon_parts = [
+            p for p in (
+                os.path.join(model_dir, "lexicon-zh.txt"),
+                os.path.join(model_dir, "lexicon-us-en.txt"),
+            ) if os.path.isfile(p)
+        ]
+        tts_cfg = sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(
+                kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
+                    model=kokoro_model,
+                    voices=voices_bin,
+                    tokens=tokens_txt,
+                    data_dir=data_dir if os.path.isdir(data_dir) else "",
+                    dict_dir=dict_dir if os.path.isdir(dict_dir) else "",
+                    lexicon=",".join(lexicon_parts),
+                ),
+                num_threads=2,
+            )
+        )
+        tts = sherpa_onnx.OfflineTts(tts_cfg)
+        sid = 45 if lang == "zh" else 0  # Kokoro-multi-lang default Mandarin / US English speaker
+        audio = await asyncio.to_thread(tts.generate, seg_text, sid=sid, speed=1.0)
+        if not audio.samples:
+            return False
+        pcm = bytearray()
+        for sample in audio.samples:
+            clamped = max(-1.0, min(1.0, float(sample)))
+            val = int(clamped * 32767.0)
+            pcm.extend(val.to_bytes(2, byteorder="little", signed=True))
+        with wave.open(temp_file, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(audio.sample_rate))
+            wf.writeframes(pcm)
+        try:
+            os.replace(temp_file, cache_path)
+        except PermissionError:
+            if not (os.path.isfile(cache_path) and os.path.getsize(cache_path) > 44):
+                raise
+        return True
+    except Exception as e:
+        log_error(logger, "Sherpa-ONNX 本地合成异常", e, text=seg_text, log_text=log_text)
+        return False
+    finally:
+        if os.path.exists(temp_file):
+            try:
+                os.remove(temp_file)
+            except OSError:
+                pass
+
+
 def play_sapi_fallback(text: str, *, log_text: bool = False) -> bool:
     """当所有合成不可用时使用 Windows PowerShell 本地 SAPI 兜底朗读。"""
     logger = get_logger()
@@ -812,21 +925,30 @@ def play_sapi_fallback(text: str, *, log_text: bool = False) -> bool:
     else:
         logger.info("启用 Windows SAPI 本地朗读: 字符数=%d", len(text))
     try:
-        safe_text = text.replace("'", "''")
+        # 通过 UTF-8 stdin 传递文本，避免 PowerShell -Command 引号/弯引号注入与命令行长度/隐私泄漏。
+        ps_script = (
+            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "$t = [Console]::In.ReadToEnd(); "
+            "if ($t) { Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "try { $s.Speak($t) } finally { $s.Dispose() } }"
+        )
         cmd = [
             os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
             "-NoProfile",
             "-Command",
-            f"Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{safe_text}')",
+            ps_script,
         ]
         environment = os.environ.copy()
         environment["PSMODULEPATH"] = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "Modules")
+        timeout_sec = max(15, min(120, len(text) // 4 + 10))
         result = subprocess.run(
             cmd,
+            input=text.encode("utf-8"),
             env=environment,
             capture_output=True,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            timeout=10,
+            timeout=timeout_sec,
         )
         if result.returncode != 0:
             logger.error("Windows SAPI 朗读失败，退出码=%d", result.returncode)

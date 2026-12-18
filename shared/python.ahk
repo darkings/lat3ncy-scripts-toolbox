@@ -16,9 +16,11 @@ class ToolboxPython {
         official312 := localAppData "\Programs\Python\Python312\pythonw.exe"
         if FileExist(official312)
             return official312
-        ; 官方安装器可能是 Python311 / Python313，按目录名扫一遍。
-        loop files localAppData "\Programs\Python\Python3*\pythonw.exe", "F" {
-            return A_LoopFileFullPath
+        ; 官方安装器可能是 Python311 / Python313 / Python314，Win32 FindFirstFile 不支持目录段通配符，须先枚举目录。
+        loop files localAppData "\Programs\Python\Python3*", "D" {
+            candidate := A_LoopFileFullPath "\pythonw.exe"
+            if FileExist(candidate)
+                return candidate
         }
 
         scoopRoots := []

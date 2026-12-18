@@ -547,72 +547,95 @@ namespace Lat3ncyToolbox
             return GetDevices(DeviceStateActive, out defaultId);
         }
 
+        const ushort VtLpwstr = 31;
+
+        static string ReadPropString(IPropertyStore props, ref PropertyKey key)
+        {
+            PropVariant pv;
+            if (props.GetValue(ref key, out pv) != 0)
+                return null;
+            try {
+                if (pv.vt == VtLpwstr && pv.pwszVal != IntPtr.Zero)
+                    return Marshal.PtrToStringUni(pv.pwszVal);
+                return null;
+            } finally {
+                PropVariantClear(ref pv);
+            }
+        }
+
         public static List<DeviceInfo> GetDevices(int stateMask, out string defaultId)
         {
             var list = new List<DeviceInfo>();
             defaultId = "";
-            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-
+            IMMDeviceEnumerator enumerator = null;
+            IMMDeviceCollection coll = null;
             try {
-                IMMDevice defDev;
-                if (enumerator.GetDefaultAudioEndpoint(DataFlowRender, 1, out defDev) == 0 && defDev != null) {
-                    defDev.GetId(out defaultId);
-                }
-            } catch {}
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
 
-            IMMDeviceCollection coll;
-            if (enumerator.EnumAudioEndpoints(DataFlowRender, stateMask, out coll) != 0 || coll == null)
-                return list;
-
-            int count;
-            if (coll.GetCount(out count) != 0)
-                return list;
-
-            for (int i = 0; i < count; i++) {
-                // 未插入的蓝牙终点在枚举“全部状态”时仍可能出现，读属性会抛 0xE000020B。
                 try {
-                    IMMDevice dev;
-                    if (coll.Item(i, out dev) != 0 || dev == null)
-                        continue;
-
-                    int state = 0;
-                    try { dev.GetState(out state); } catch { continue; }
-
-                    string id;
-                    if (dev.GetId(out id) != 0 || string.IsNullOrEmpty(id))
-                        continue;
-
-                    string name = "Unknown";
-                    IPropertyStore props;
-                    if (dev.OpenPropertyStore(0, out props) == 0 && props != null) {
-                        PropVariant pv;
-                        if (props.GetValue(ref PKEY_Device_FriendlyName, out pv) == 0 && pv.pwszVal != IntPtr.Zero) {
-                            name = Marshal.PtrToStringUni(pv.pwszVal);
-                            PropVariantClear(ref pv);
-                        }
-                        // 蓝点未点“连接”时，立体声终点常只有 DeviceDesc。
-                        if (string.IsNullOrEmpty(name) || name == "Unknown") {
-                            PropVariant desc;
-                            if (props.GetValue(ref PKEY_Device_DeviceDesc, out desc) == 0 && desc.pwszVal != IntPtr.Zero) {
-                                name = Marshal.PtrToStringUni(desc.pwszVal);
-                                PropVariantClear(ref desc);
-                            }
+                    IMMDevice defDev;
+                    if (enumerator.GetDefaultAudioEndpoint(DataFlowRender, 1, out defDev) == 0 && defDev != null) {
+                        try {
+                            defDev.GetId(out defaultId);
+                        } finally {
+                            Marshal.ReleaseComObject(defDev);
                         }
                     }
+                } catch {}
 
-                    // 属性存储在每次枚举里都会新建，不释放会以 200ms 一次累积 RCW。
-                    if (props != null) { Marshal.ReleaseComObject(props); }
-                    list.Add(new DeviceInfo {
-                        Id = id,
-                        Name = name,
-                        IsDefault = (!string.IsNullOrEmpty(defaultId) && id == defaultId),
-                        State = state
-                    });
-                } catch {
-                    continue;
+                if (enumerator.EnumAudioEndpoints(DataFlowRender, stateMask, out coll) != 0 || coll == null)
+                    return list;
+
+                int count;
+                if (coll.GetCount(out count) != 0)
+                    return list;
+
+                for (int i = 0; i < count; i++) {
+                    // 未插入的蓝牙终点在枚举“全部状态”时仍可能出现，读属性会抛 0xE000020B。
+                    IMMDevice dev = null;
+                    IPropertyStore props = null;
+                    try {
+                        if (coll.Item(i, out dev) != 0 || dev == null)
+                            continue;
+
+                        int state = 0;
+                        try { dev.GetState(out state); } catch { continue; }
+
+                        string id;
+                        if (dev.GetId(out id) != 0 || string.IsNullOrEmpty(id))
+                            continue;
+
+                        string name = "Unknown";
+                        if (dev.OpenPropertyStore(0, out props) == 0 && props != null) {
+                            string friendly = ReadPropString(props, ref PKEY_Device_FriendlyName);
+                            if (!string.IsNullOrEmpty(friendly))
+                                name = friendly;
+                            // 蓝点未点“连接”时，立体声终点常只有 DeviceDesc。
+                            if (string.IsNullOrEmpty(name) || name == "Unknown") {
+                                string desc = ReadPropString(props, ref PKEY_Device_DeviceDesc);
+                                if (!string.IsNullOrEmpty(desc))
+                                    name = desc;
+                            }
+                        }
+
+                        list.Add(new DeviceInfo {
+                            Id = id,
+                            Name = name,
+                            IsDefault = (!string.IsNullOrEmpty(defaultId) && id == defaultId),
+                            State = state
+                        });
+                    } catch {
+                        continue;
+                    } finally {
+                        if (props != null) { try { Marshal.ReleaseComObject(props); } catch {} }
+                        if (dev != null) { try { Marshal.ReleaseComObject(dev); } catch {} }
+                    }
                 }
+                return list;
+            } finally {
+                if (coll != null) { try { Marshal.ReleaseComObject(coll); } catch {} }
+                if (enumerator != null) { try { Marshal.ReleaseComObject(enumerator); } catch {} }
             }
-            return list;
         }
 
         public static bool SetDefault(string deviceId)
@@ -621,20 +644,21 @@ namespace Lat3ncyToolbox
                 return false;
 
             Guid clsid = new Guid("294935CE-F637-4E7C-A41B-AB255460B862");
-            Guid iidUnknown = new Guid("00000000-0000-0000-C000-000000000046");
-            IntPtr pUnk = IntPtr.Zero;
-            int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iidUnknown, out pUnk);
-            if (hr != 0 || pUnk == IntPtr.Zero) return false;
+            // 显式请求 IID_IPolicyConfigVista，而非在 IID_IUnknown 上越界读取 vtable 槽位。
+            Guid iidPolicyConfigVista = new Guid("568B9108-44BF-40B4-9006-86AFE5B5A620");
+            IntPtr pPolicy = IntPtr.Zero;
+            int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iidPolicyConfigVista, out pPolicy);
+            if (hr != 0 || pPolicy == IntPtr.Zero) return false;
 
             try {
-                IntPtr vtable = Marshal.ReadIntPtr(pUnk);
-                // Index 12 is SetDefaultEndpoint on Win10/11
+                IntPtr vtable = Marshal.ReadIntPtr(pPolicy);
+                // Index 12 is SetDefaultEndpoint on IPolicyConfigVista
                 IntPtr funcPtr = Marshal.ReadIntPtr(vtable, 12 * IntPtr.Size);
                 var setDef = (SetDefaultEndpointDelegate)Marshal.GetDelegateForFunctionPointer(funcPtr, typeof(SetDefaultEndpointDelegate));
 
-                int r1 = setDef(pUnk, deviceId, ERole.eConsole);
-                int r2 = setDef(pUnk, deviceId, ERole.eMultimedia);
-                int r3 = setDef(pUnk, deviceId, ERole.eCommunications);
+                int r1 = setDef(pPolicy, deviceId, ERole.eConsole);
+                int r2 = setDef(pPolicy, deviceId, ERole.eMultimedia);
+                int r3 = setDef(pPolicy, deviceId, ERole.eCommunications);
                 if (r1 == unchecked((int)CrNoSuchDevinst) || r2 == unchecked((int)CrNoSuchDevinst) || r3 == unchecked((int)CrNoSuchDevinst))
                     return false;
                 return (r1 == 0 || r2 == 0);
@@ -642,7 +666,7 @@ namespace Lat3ncyToolbox
                 // 不能写 Console.Error：AHK 把 stdout/stderr 写进同一文件，会污染协议行。
                 return false;
             } finally {
-                Marshal.Release(pUnk);
+                Marshal.Release(pPolicy);
             }
         }
 

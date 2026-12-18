@@ -597,9 +597,9 @@ def http_json(
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", errors="replace")
+        raw = exc.read(512 * 1024).decode("utf-8", errors="replace")
         message = f"HTTP {exc.code}"
         if raw:
             try:

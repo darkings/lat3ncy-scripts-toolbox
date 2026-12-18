@@ -208,19 +208,19 @@ class CaffeineIndicator {
 
     static OnSettingChange(wParam, lParam, msg, hwnd) {
         if (!this.Started || !this.Showing)
-            return 0
+            return
         if (!lParam)
-            return 0
+            return
         try {
             area := StrGet(lParam, "UTF-16")
         } catch {
-            return 0
+            return
         }
         if (area = "ImmersiveColorSet") {
             ok := this.TraySetIcon(this.IconPath())
             this.Log("theme swap -> " (ok ? "OK" : "FAIL"))
         }
-        return 0
+        return
     }
 
     ; ---------------- 诊断 ----------------

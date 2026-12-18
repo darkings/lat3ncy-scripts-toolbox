@@ -56,9 +56,10 @@ def record_failure(path: Path, fingerprint: str) -> None:
 
 
 def clear(path: Path, fingerprint: str) -> None:
-    # Best-effort cleanup; mismatched identities are ignored.
-    if active(path, fingerprint):
-        try:
+    # Clean up both active and expired cooldown files belonging to this identity.
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version") == 1 and data.get("identity") == fingerprint:
             path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    except (OSError, ValueError, TypeError):
+        pass

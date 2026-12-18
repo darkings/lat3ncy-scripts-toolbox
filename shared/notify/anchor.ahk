@@ -43,8 +43,10 @@ class InputAnchor {
             this.LastSource := "caret"
             return true
         }
+        this.LastSource := ""
         if this.TryLocator(&x, &y, controlHwnd) {
-            this.LastSource := "locator"
+            if (this.LastSource = "")
+                this.LastSource := "locator"
             return true
         }
         if this.TryWindowBottom(&x, &y, rootHwnd) {
@@ -132,7 +134,7 @@ class InputAnchor {
         outputFile := A_Temp "\lat3ncy-anchor-" A_TickCount "-" Random(1000, 9999) ".txt"
         exitCode := 1
         try {
-            exitCode := ProcessNoWindow.RunWait(command, outputFile, 800)
+            exitCode := ProcessNoWindow.RunWait(command, outputFile, 1200)
             output := FileExist(outputFile) ? FileRead(outputFile, "UTF-8") : ""
         } catch {
             return false

@@ -57,9 +57,9 @@ function Invoke-ToolboxCaptureCommit {
     }finally{if($owned){$mutex.ReleaseMutex()};$mutex.Dispose()}
 }
 function New-ToolboxCaptureSession {
-    param([ValidateSet('Screenshot','Record')][string]$Mode,$Options,[string]$Repo)
+    param([ValidateSet('Screenshot','Record')][string]$Mode,$Options,[string]$Repo,[Nullable[DateTime]]$StartedUtc=$null)
     if(-not $Options.Valid -or -not $Options.Enabled){throw 'capture-disabled'}
-    $now=[DateTime]::UtcNow
+    $now=if($null -ne $StartedUtc){([DateTime]$StartedUtc).ToUniversalTime()}else{[DateTime]::UtcNow}
     $session=@{version=1;id=[guid]::NewGuid().ToString('N');mode=$Mode;startedUtc=$now.ToString('o');deadlineUtc=$now.AddSeconds($Options.WaitTimeoutSeconds).ToString('o');options=$Options}
     $path=Get-ToolboxCaptureSessionPath $Repo $Mode;$directory=Split-Path $path -Parent
     [void][IO.Directory]::CreateDirectory($directory)
@@ -68,12 +68,18 @@ function New-ToolboxCaptureSession {
         [IO.File]::WriteAllText($temporary,($session|ConvertTo-Json -Depth 4 -Compress),[Text.UTF8Encoding]::new($false))
         Invoke-ToolboxCaptureCommit $Repo {
             Move-Item -LiteralPath $temporary -Destination $path -Force
-            if($Options.CopyToClipboard -or $Options.ExtraDirectory){Set-ToolboxCaptureResult $Repo $Mode $session.id waiting none pending pending}
+            if($Options.CopyToClipboard -or $Options.ExtraDirectory -or ($Options.AfterAction -and $Options.AfterAction -ne 'none')){Set-ToolboxCaptureResult $Repo $Mode $session.id waiting none pending pending}
             else{Set-ToolboxCaptureResult $Repo $Mode $session.id processing_disabled none off off}
         }
     }
     finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
     return $session
+}
+function ConvertTo-ToolboxCaptureUtcDateTime {
+    param($Value)
+    if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+    if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+    return [DateTimeOffset]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
 }
 function Read-ToolboxCaptureSession {
     param([string]$Repo,[ValidateSet('Screenshot','Record')][string]$Mode,[string]$SessionId,[switch]$AllowExpired)
@@ -82,7 +88,7 @@ function Read-ToolboxCaptureSession {
         if((Get-Item -LiteralPath $path -ErrorAction Stop).Length -gt 16384){return $null}
         $session=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
         if($session.version -ne 1 -or $session.id -cne $SessionId -or $SessionId -cnotmatch '^[0-9a-f]{32}$' -or $session.mode -cne $Mode){return $null}
-        $start=[DateTime]::Parse($session.startedUtc).ToUniversalTime();$deadline=[DateTime]::Parse($session.deadlineUtc).ToUniversalTime()
+        $start=ConvertTo-ToolboxCaptureUtcDateTime $session.startedUtc;$deadline=ConvertTo-ToolboxCaptureUtcDateTime $session.deadlineUtc
         if($start -gt [DateTime]::UtcNow.AddSeconds(5) -or (-not $AllowExpired -and $deadline -le [DateTime]::UtcNow) -or $deadline -gt $start.AddSeconds(86400)){return $null}
         $o=$session.options
         if($o.CopyToClipboard -isnot [bool] -or $o.ExtraDirectory -isnot [string] -or $o.ExtraDirectory.Length -gt 2048 -or $o.ExtraDirectory -match '[\x00-\x1F]'){return $null}

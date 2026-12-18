@@ -385,8 +385,8 @@ class CapsLockIme {
         if (this.GetCurrentImeState() = desired)
             return
 
-        ; 静默恢复，不再弹「中/A」。用户已经用 Caps 选过一次。
-        this.SetImeState(desired)
+        ; 静默恢复，不再弹「中/A」，且绝不在后台切窗时注入 LShift（避免非中文布局/提权窗口连发 6 次触发粘滞键）。
+        this.SetImeState(desired, 0, false)
         if (this.GetCurrentImeState() = desired)
             return
         if (this._restoreAttemptsLeft <= 1)
@@ -417,7 +417,7 @@ class CapsLockIme {
         return this.GetImeStateByWindow(hwnd)
     }
 
-    static SetImeState(desiredState, hwnd := 0) {
+    static SetImeState(desiredState, hwnd := 0, allowShiftFallback := true) {
         if (desiredState != "chinese" && desiredState != "english")
             throw ValueError("不支持的输入法状态：" desiredState)
 
@@ -425,6 +425,9 @@ class CapsLockIme {
             hwnd := this.GetFocusedControlHwnd()
         if !hwnd
             return false
+
+        if !this.IsChineseKeyboardLayout(hwnd)
+            return desiredState = "english"
 
         currentState := this.GetCurrentImeState(hwnd)
         if (currentState = desiredState)
@@ -444,12 +447,14 @@ class CapsLockIme {
                 return true
         }
 
-        ; 仅在已知当前状态与目标相反时发送左 Shift。
+        ; 仅在用户主动按键且已知当前状态与目标相反时发送左 Shift。
         ; 必须用 SendEvent：微软拼音常常忽略 SendInput 的 Shift。
-        currentState := this.GetCurrentImeState(hwnd)
-        if (currentState != "unknown" && currentState != desiredState) {
-            this.SendImeToggleShift()
-            return this.GetCurrentImeState(hwnd) = desiredState
+        if allowShiftFallback {
+            currentState := this.GetCurrentImeState(hwnd)
+            if (currentState != "unknown" && currentState != desiredState) {
+                this.SendImeToggleShift()
+                return this.GetCurrentImeState(hwnd) = desiredState
+            }
         }
 
         return false

@@ -21,6 +21,9 @@ from configuration_schema import MODULES
 FORMAT_VERSION = 1
 LIMIT = 262144
 SECRET_MARKERS = ('secret', 'password', 'token', 'credential', 'access_key')
+EXCLUDED_TRANSFER_KEYS = {
+    ('rgb', 'hi75.exe'),
+}
 
 
 class TransferError(ValueError):
@@ -31,12 +34,29 @@ def _public(key: str) -> bool:
     return not any(marker in key.lower() for marker in SECRET_MARKERS)
 
 
+def _transferable(module: str, key: str) -> bool:
+    if not _public(key):
+        return False
+    if (module, key) in EXCLUDED_TRANSFER_KEYS:
+        return False
+    if key.endswith('.endpoint'):
+        return False
+    if module == 'ocr' and key.startswith('models.'):
+        return False
+    return True
+
+
 def _migrate(payload: dict) -> dict:
     """Normalize legacy bundles; version 0 used sections with field lists."""
     version = payload.get('version')
     if version == 0:
+        sections = payload.get('sections')
+        if sections is None:
+            sections = {}
+        if not isinstance(sections, dict):
+            raise TransferError('invalid_bundle')
         modules = {}
-        for name, data in (payload.get('sections') or {}).items():
+        for name, data in sections.items():
             if name not in MODULES or not isinstance(data, dict):
                 continue
             raw_fields = data.get('fields')
@@ -52,7 +72,10 @@ def _migrate(payload: dict) -> dict:
         payload = {'version': 1, 'modules': modules,
                    'preferences': {'revision': '', 'values': {}},
                    'controls': {'revision': '', 'values': {}}}
-    for data in (payload.get('modules') or {}).values():
+    raw_modules = payload.get('modules')
+    if not isinstance(raw_modules, dict):
+        raise TransferError('invalid_bundle')
+    for data in raw_modules.values():
         if not isinstance(data, dict):
             raise TransferError('invalid_bundle')
         fields = data.get('fields')
@@ -82,12 +105,16 @@ def load_payload(source) -> dict:
             raise TransferError('invalid_bundle') from None
     if isinstance(source, dict) and source.get('status') == 'ok' and isinstance(source.get('bundle'), dict):
         source = source['bundle']
-    if not isinstance(source, dict) or source.get('version') not in (0, 1):
+    if not isinstance(source, dict) or type(source.get('version')) is not int or source.get('version') not in (0, 1):
         raise TransferError('unsupported_version')
     source = _migrate(source)
     for key in ('modules', 'preferences', 'controls'):
         if key not in source or not isinstance(source[key], dict):
             raise TransferError('invalid_bundle')
+    if not isinstance(source['preferences'].get('values', {}), dict):
+        raise TransferError('invalid_bundle')
+    if not isinstance(source['controls'].get('values', {}), dict):
+        raise TransferError('invalid_bundle')
     return source
 
 
@@ -98,7 +125,7 @@ def export_payload() -> dict:
         fields, skipped = {}, []
         for field in snap['fields']:
             key = field['key']
-            if not _public(key) or field['readonly']:
+            if not _transferable(name, key) or field['readonly']:
                 skipped.append(key)
                 continue
             fields[key] = field['value']
@@ -124,6 +151,8 @@ def _diff(scope: str, identifier: str, current: dict, incoming: dict, allowed=No
     for key, value in incoming.items():
         if not _public(key):
             continue
+        if scope == 'module' and not _transferable(identifier, key):
+            continue
         if allowed is not None and key not in allowed:
             continue
         if key not in current or current[key] != value:
@@ -132,77 +161,107 @@ def _diff(scope: str, identifier: str, current: dict, incoming: dict, allowed=No
     return changes
 
 
-def preview(source) -> dict:
+def _preview_with_revisions(source) -> tuple[dict, dict]:
     payload = load_payload(source)
     changes, conflicts, notes = [], [], []
+    revisions = {'modules': {}, 'preferences': '', 'controls': ''}
     for name, data in payload['modules'].items():
         if name not in MODULES:
             notes.append({'scope': 'module', 'id': name, 'reason': 'unknown_module_skipped'})
             continue
         current = config.snapshot(name)
+        revisions['modules'][name] = current['revision']
         if data.get('revision') and data['revision'] != current['revision']:
             conflicts.append({'scope': 'module', 'id': name, 'reason': 'revision_changed'})
-        allowed = {f['key'] for f in current['fields'] if not f['readonly']}
-        changes.extend(_diff('module', name,
-                             {f['key']: f['value'] for f in current['fields']}, data['fields'], allowed))
+        allowed = {f['key'] for f in current['fields'] if not f['readonly'] and _transferable(name, f['key'])}
+        module_changes = _diff('module', name,
+                               {f['key']: f['value'] for f in current['fields']}, data['fields'], allowed)
+        if module_changes:
+            try:
+                config.validate(name, {c['key']: c['incoming'] for c in module_changes})
+            except config.ConfigurationError as error:
+                conflicts.append({'scope': 'module', 'id': name, 'reason': str(error)})
+        changes.extend(module_changes)
         for key in data['fields']:
             if key not in allowed:
                 notes.append({'scope': 'module', 'id': name, 'key': key,
                               'reason': 'readonly_or_unknown_skipped'})
 
     state = prefs.snapshot()
+    revisions['preferences'] = state['revision']
     pref_rev = payload['preferences'].get('revision')
     if pref_rev and pref_rev != state['revision']:
         conflicts.append({'scope': 'preferences', 'id': 'preferences', 'reason': 'revision_changed'})
-    for section, fields in payload['preferences'].get('values', {}).items():
+    pref_pending = {}
+    for section, fields in (payload['preferences'].get('values') or {}).items():
         if section not in state['values'] or not isinstance(fields, dict):
             notes.append({'scope': 'preferences', 'id': str(section), 'reason': 'unknown_section_skipped'})
             continue
-        changes.extend(_diff('preferences', section, state['values'][section], fields,
-                             set(state['values'][section])))
+        sec_changes = _diff('preferences', section, state['values'][section], fields,
+                            set(state['values'][section]))
+        if sec_changes:
+            pref_pending[section] = {c['key']: c['incoming'] for c in sec_changes}
+        changes.extend(sec_changes)
+    if pref_pending:
+        try:
+            prefs.validate(pref_pending)
+        except prefs.PreferenceError as error:
+            conflicts.append({'scope': 'preferences', 'id': 'preferences', 'reason': str(error)})
 
     profile = controls.snapshot()
+    revisions['controls'] = profile['revision']
     control_rev = payload['controls'].get('revision')
     if control_rev and control_rev != profile['revision']:
         conflicts.append({'scope': 'controls', 'id': 'controls', 'reason': 'revision_changed'})
-    incoming_controls = {key: value for key, value in payload['controls'].get('values', {}).items()
+    incoming_controls = {key: value for key, value in (payload['controls'].get('values') or {}).items()
                          if key in profile['values'] and key != 'version'}
-    changes.extend(_diff('controls', 'controls', profile['values'], incoming_controls,
-                         set(incoming_controls)))
+    control_changes = _diff('controls', 'controls', profile['values'], incoming_controls,
+                            set(incoming_controls))
+    changes.extend(control_changes)
     merged = dict(profile['values'])
     merged.update(incoming_controls)
     try:
+        if incoming_controls:
+            controls.validate(incoming_controls, profile['values'])
         controls.check_conflicts(merged)
-    except controls.ControlsError:
-        conflicts.append({'scope': 'controls', 'id': 'controls', 'reason': 'hotkey_conflict'})
+    except controls.ControlsError as error:
+        reason = 'hotkey_conflict' if str(error).startswith('hotkey_conflict') else str(error)
+        conflicts.append({'scope': 'controls', 'id': 'controls', 'reason': reason})
 
-    return {'version': FORMAT_VERSION, 'changes': changes, 'conflicts': conflicts, 'notes': notes,
-            'summary': {'changes': len(changes), 'conflicts': len(conflicts), 'notes': len(notes)}}
+    report = {'version': FORMAT_VERSION, 'changes': changes, 'conflicts': conflicts, 'notes': notes,
+              'summary': {'changes': len(changes), 'conflicts': len(conflicts), 'notes': len(notes)}}
+    return report, revisions
+
+
+def preview(source) -> dict:
+    report, _ = _preview_with_revisions(source)
+    return report
 
 
 def apply(source) -> dict:
     payload = load_payload(source)
-    report = preview(payload)
+    report, revisions = _preview_with_revisions(payload)
     if report['conflicts']:
         raise TransferError('conflicts')
     applied = []
-    for name, data in payload['modules'].items():
-        current = config.snapshot(name)
+    for name in payload['modules']:
+        if name not in MODULES:
+            continue
         changes = {c['key']: c['incoming'] for c in report['changes']
                    if c['scope'] == 'module' and c['id'] == name}
         if changes:
-            config.save(name, changes, current['revision'])
+            config.save(name, changes, revisions['modules'][name])
             applied.append({'scope': 'module', 'id': name, 'fields': len(changes)})
     pref_changes = {}
     for change in report['changes']:
         if change['scope'] == 'preferences':
             pref_changes.setdefault(change['id'], {})[change['key']] = change['incoming']
     if pref_changes:
-        prefs.save(pref_changes, prefs.snapshot()['revision'])
+        prefs.save(pref_changes, revisions['preferences'])
         applied.append({'scope': 'preferences', 'id': 'preferences', 'sections': len(pref_changes)})
     control_changes = {c['key']: c['incoming'] for c in report['changes'] if c['scope'] == 'controls'}
     if control_changes:
-        controls.save(control_changes, controls.snapshot()['revision'])
+        controls.save(control_changes, revisions['controls'])
         applied.append({'scope': 'controls', 'id': 'controls', 'fields': len(control_changes)})
     return {'applied': applied, 'preview': report['summary']}
 
@@ -226,7 +285,7 @@ def main(argv=None) -> int:
                 raise TransferError('invalid_bundle')
             raw = path.read_bytes()
             result = {'status': 'ok', **({'preview': preview(raw)} if args.preview else {'result': apply(raw)})}
-    except (ValueError, OSError, TypeError, KeyError, OverflowError) as error:
+    except (ValueError, OSError, TypeError, KeyError, OverflowError, AttributeError) as error:
         code = str(error) if isinstance(error, TransferError) else 'transfer_unavailable'
         print(json.dumps({'status': 'error', 'code': code}, ensure_ascii=False))
         return 1

@@ -117,14 +117,29 @@ class Notify {
         }
 
         try {
-            escapedT := StrReplace(title, '"', '\"')
-            escapedM := StrReplace(StrReplace(StrReplace(msg, '"', '\"'), "`r", ""), "`n", " ")
-            ProcessNoWindow.Run('powershell.exe -ExecutionPolicy Bypass -NoProfile -File "' toastScript '" "' escapedT '" "' escapedM '"')
+            cleanM := StrReplace(StrReplace(msg, "`r", ""), "`n", " ")
+            cliExe := A_ScriptDir "\..\out\toolbox-cli.exe"
+            if FileExist(cliExe) {
+                cmd := this.QuoteArg(cliExe) " toast --title " this.QuoteArg(title) " --message " this.QuoteArg(cleanM)
+                ProcessNoWindow.Run(cmd)
+                return true
+            }
+            psExe := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+            cmd := this.QuoteArg(psExe) " -ExecutionPolicy Bypass -NoProfile -File "
+                . this.QuoteArg(toastScript) " " this.QuoteArg(title) " " this.QuoteArg(cleanM)
+            ProcessNoWindow.Run(cmd)
             return true
         } catch {
             this.ShowToolTip(icon, text, duration)
             return false
         }
+    }
+
+    static QuoteArg(value) {
+        text := "" value
+        text := RegExReplace(text, '(\\*)"', '$1$1\"')
+        text := RegExReplace(text, '(\\+)$', '$1$1')
+        return '"' text '"'
     }
 
     static ShouldShow(type) {

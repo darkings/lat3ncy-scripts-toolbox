@@ -170,6 +170,14 @@ def validate(module: str, changes: object) -> dict:
             valid = re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?', value) is not None
         if valid and module == 'rgb' and key == 'capture.region' and value not in ('', 'full'):
             valid = re.fullmatch(r'-?\d+,-?\d+,[1-9]\d*,[1-9]\d*', value) is not None
+        if valid and module == 'rgb' and key == 'hi75.exe' and value:
+            candidate = Path(value)
+            valid = (not candidate.is_absolute() and not value.startswith(('\\', '/'))
+                     and ':' not in value and '..' not in candidate.parts)
+        if valid and module == 'ocr' and key.startswith('models.') and value:
+            candidate = Path(value)
+            valid = (not candidate.is_absolute() and not value.startswith(('\\', '/'))
+                     and ':' not in value and '..' not in candidate.parts)
         if valid and module == 'power' and key == 'caffeine.coffee_dir':
             valid = bool(value.strip())
         if valid and module == 'power' and key == 'general.task_name':

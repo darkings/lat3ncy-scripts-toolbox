@@ -43,7 +43,7 @@ internal sealed class CredentialsSettingsForm
         }
     }
     static string Describe(JsonElement field) => field.GetProperty("source").GetString() switch
-    { "environment" => "已配置 · 环境变量", "config" => "已配置 · 本机配置", _ => "尚未配置" };
+    { "environment" => "已配置 · 环境变量", "config" => "已配置 · 本机配置", "dpapi" => "已配置 · 加密保险库", _ => "尚未配置" };
     internal FrameworkElement? Reveal(string provider)
     {
         if (!_searchGroups.TryGetValue(provider, out var group)) return null;

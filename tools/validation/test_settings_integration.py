@@ -29,6 +29,8 @@ class SettingsIntegrationTests(unittest.TestCase):
             replacement = patch.object(obj, 'REPO', self.repo); replacement.start(); self.addCleanup(replacement.stop)
         replacement = patch.object(credentials, 'environment_present', return_value=False)
         replacement.start(); self.addCleanup(replacement.stop)
+        vault_patch = patch.dict(os.environ, {'LAT3NCY_CREDENTIAL_VAULT': str(self.repo / 'vault.dpapi')})
+        vault_patch.start(); self.addCleanup(vault_patch.stop)
         (self.repo / 'ahk').mkdir(); shutil.copy(Path(__file__).resolve().parents[2] / 'ahk/shortcuts.ahk', self.repo / 'ahk')
 
     def test_section_defaults_preserve_other_page_and_do_not_pin_defaults(self):
@@ -62,6 +64,13 @@ class SettingsIntegrationTests(unittest.TestCase):
         self.assertTrue(credentials.snapshot()['providers'][0]['fields'][1]['configured'])
         cleared = credentials.save('tencent', {}, credentials.snapshot()['revision'], clear=True)
         self.assertTrue(all(not f['configured'] for f in cleared['providers'][0]['fields']))
+        if os.name == 'nt' and getattr(credentials, 'dpapi_vault', None) is not None:
+            credentials.dpapi_vault.save_all({'tencent.secret_id': 'VAULT_ID', 'tencent.secret_key': 'VAULT_KEY'})
+            snap = credentials.snapshot()
+            self.assertEqual(['dpapi', 'dpapi'], [f['source'] for f in snap['providers'][0]['fields']])
+            self.assertTrue(all(f['configured'] for f in snap['providers'][0]['fields']))
+            cleared_vault = credentials.save('tencent', {}, snap['revision'], clear=True)
+            self.assertTrue(all(not f['configured'] for f in cleared_vault['providers'][0]['fields']))
 
     def test_credential_replacement_is_protected_before_secret_bytes_are_written(self):
         observed=[]

@@ -43,7 +43,7 @@ internal static class Program
                 "clipboard-save-image" => await HandleClipboardSaveImageAsync(sub),
                 "translate" => await HandleTranslateAsync(repo, sub),
                 "ocr-winrt" => await HandleOcrWinRtAsync(sub),
-                "credentials" => HandleCredentials(sub),
+                "credentials" => HandleCredentials(repo, sub),
                 "watchdog" => new WatchdogService(repo).RunWatchdogCycle(),
                 "start" => new WatchdogService(repo).StartAhk() ? 0 : 1,
                 "status" => HandleStatus(repo),
@@ -215,13 +215,14 @@ internal static class Program
         return 0;
     }
 
-    private static int HandleCredentials(string[] args)
+    private static int HandleCredentials(string repo, string[] args)
     {
         if (args.Length == 0) return 2;
         string action = args[0].ToLowerInvariant();
+        string? vaultOverride = GetOption(args, "--vault");
         if (action == "list")
         {
-            var keys = CredentialStore.LoadAll().Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            var keys = CredentialStore.LoadAll(vaultOverride).Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
             Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", keys }));
             return 0;
         }
@@ -229,14 +230,63 @@ internal static class Program
         {
             string key = args[1];
             string value = Console.In.ReadToEnd().Trim();
-            CredentialStore.SetSecret(key, value);
+            CredentialStore.SetSecret(key, value, vaultOverride);
             Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", key }));
             return 0;
         }
         if (action == "clear" && args.Length >= 2)
         {
-            CredentialStore.SetSecret(args[1], "");
+            CredentialStore.SetSecret(args[1], "", vaultOverride);
             Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", key = args[1] }));
+            return 0;
+        }
+        if (action == "migrate")
+        {
+            bool clearPlaintext = args.Contains("--clear-plaintext", StringComparer.OrdinalIgnoreCase);
+            string cfgPath = Path.Combine(repo, "tools", "translate", "config.toml");
+            if (!File.Exists(cfgPath))
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", migrated = Array.Empty<string>(), clearedPlaintext = false }));
+                return 0;
+            }
+            string[] candidateKeys =
+            [
+                "tencent.secret_id",
+                "tencent.secret_key",
+                "aliyun.access_key_id",
+                "aliyun.access_key_secret",
+                "openai.api_key"
+            ];
+            var doc = TomlDocumentStore.LoadFile(cfgPath);
+            var existing = CredentialStore.LoadAll(vaultOverride);
+            var migrated = new List<string>();
+            var clears = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (string key in candidateKeys)
+            {
+                string val = doc.GetString(key, "").Trim();
+                if (string.IsNullOrEmpty(val)) continue;
+                existing[key] = val;
+                migrated.Add(key);
+                clears[key] = "";
+            }
+            bool cleared = false;
+            if (migrated.Count > 0)
+            {
+                CredentialStore.SaveAll(existing, vaultOverride);
+                if (clearPlaintext)
+                {
+                    byte[] updated = TomlDocumentStore.RenderUpdates(doc.RawBytes, clears);
+                    AtomicFile.WriteBytesAtomic(cfgPath, updated);
+                    cleared = true;
+                }
+            }
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = "ok",
+                migrated,
+                clearedPlaintext = cleared,
+                vaultPath = vaultOverride ?? CredentialStore.GetVaultPath()
+            }));
             return 0;
         }
         return 2;

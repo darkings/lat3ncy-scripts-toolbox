@@ -855,48 +855,73 @@ def read_user_env(name: str) -> str:
         return ""
 
 
+def read_dpapi_secret(name: str) -> str:
+    """从 Windows DPAPI 保险库读取密钥；未启用或失败时返回空串，绝不写日志。"""
+    if sys.platform != "win32" or os.environ.get("LAT3NCY_DISABLE_DPAPI_VAULT") == "1":
+        return ""
+    try:
+        tools_dir = str(Path(__file__).resolve().parents[1])
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import dpapi_vault  # type: ignore[import-not-found]
+
+        return dpapi_vault.get_secret(name)
+    except Exception:
+        return ""
+
+
 def env_lookup(name: str) -> str:
     """进程环境优先，没有再读用户环境。不把值写进日志。"""
     return _first_nonempty(os.environ.get(name), read_user_env(name))
 
 
 def resolve_aliyun_keys(cfg: dict) -> tuple[str, str]:
-    """环境变量优先，未设置时才读配置文件。不把密钥写进日志。"""
+    """环境变量优先，未设置时依次读 config.toml 与 DPAPI 保险库。不把密钥写进日志。"""
     section = cfg.get("aliyun", {}) if isinstance(cfg.get("aliyun"), dict) else {}
     if section.get('prefer_config_credentials') is True:
-        return _first_nonempty(section.get('access_key_id')), _first_nonempty(section.get('access_key_secret'))
-    # 官方 SDK 名优先，再兼容 ALIYUN_* / ALIBABA_*；最后才用 config.toml。
+        return (
+            _first_nonempty(section.get('access_key_id'), read_dpapi_secret('aliyun.access_key_id')),
+            _first_nonempty(section.get('access_key_secret'), read_dpapi_secret('aliyun.access_key_secret')),
+        )
+    # 官方 SDK 名优先，再兼容 ALIYUN_* / ALIBABA_*；最后才用 config.toml / DPAPI。
     key_id = _first_nonempty(
         env_lookup("ALIBABA_CLOUD_ACCESS_KEY_ID"),
         env_lookup("ALIYUN_ACCESS_KEY_ID"),
         env_lookup("ALIBABA_ACCESS_KEY_ID"),
         section.get("access_key_id"),
+        read_dpapi_secret("aliyun.access_key_id"),
     )
     key_secret = _first_nonempty(
         env_lookup("ALIBABA_CLOUD_ACCESS_KEY_SECRET"),
         env_lookup("ALIYUN_ACCESS_KEY_SECRET"),
         env_lookup("ALIBABA_ACCESS_KEY_SECRET"),
         section.get("access_key_secret"),
+        read_dpapi_secret("aliyun.access_key_secret"),
     )
     return key_id, key_secret
 
 
 def resolve_tencent_keys(cfg: dict) -> tuple[str, str]:
-    """腾讯云密钥：进程环境 → 用户环境 → config.toml。"""
+    """腾讯云密钥：进程环境 → 用户环境 → config.toml → DPAPI 保险库。"""
     section = cfg.get("tencent", {}) if isinstance(cfg.get("tencent"), dict) else {}
     if section.get('prefer_config_credentials') is True:
-        return _first_nonempty(section.get('secret_id')), _first_nonempty(section.get('secret_key'))
+        return (
+            _first_nonempty(section.get('secret_id'), read_dpapi_secret('tencent.secret_id')),
+            _first_nonempty(section.get('secret_key'), read_dpapi_secret('tencent.secret_key')),
+        )
     secret_id = _first_nonempty(
         env_lookup("TENCENTCLOUD_SECRET_ID"),
         env_lookup("TENCENT_SECRET_ID"),
         env_lookup("QCLOUD_SECRET_ID"),
         section.get("secret_id"),
+        read_dpapi_secret("tencent.secret_id"),
     )
     secret_key = _first_nonempty(
         env_lookup("TENCENTCLOUD_SECRET_KEY"),
         env_lookup("TENCENT_SECRET_KEY"),
         env_lookup("QCLOUD_SECRET_KEY"),
         section.get("secret_key"),
+        read_dpapi_secret("tencent.secret_key"),
     )
     return secret_id, secret_key
 
@@ -1405,11 +1430,13 @@ def run_self_test() -> int:
     # 本机可能已有云厂商环境变量 / 用户环境；自测必须临时摘掉。
     env_backup = {name: os.environ.pop(name, None) for name in CREDENTIAL_ENV_NAMES}
     original_read_user_env = read_user_env
+    original_read_dpapi_secret = read_dpapi_secret
 
     def _no_user_env(_name: str) -> str:
         return ""
 
     globals()["read_user_env"] = _no_user_env
+    globals()["read_dpapi_secret"] = _no_user_env
     try:
         # 缺密钥默认必须报配置错误，而不是悄悄换成 Google。
         try:
@@ -1462,6 +1489,7 @@ def run_self_test() -> int:
         )
     finally:
         globals()["read_user_env"] = original_read_user_env
+        globals()["read_dpapi_secret"] = original_read_dpapi_secret
         for name, value in env_backup.items():
             if value is None:
                 os.environ.pop(name, None)

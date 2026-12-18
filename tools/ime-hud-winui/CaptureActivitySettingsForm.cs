@@ -51,7 +51,7 @@ internal sealed class CaptureActivitySettingsForm
         }
         catch (OperationCanceledException) { }
         catch { if (!_lifetime.IsCancellationRequested) _summary.Text = "暂时无法读取处理记录，可稍后刷新。"; }
-        finally { _refresh.IsEnabled = true; }
+        finally { if (!_lifetime.IsCancellationRequested) _refresh.IsEnabled = true; }
     }
 
     StackPanel ActionButtons(string mode, bool hasFile)
@@ -61,13 +61,17 @@ internal sealed class CaptureActivitySettingsForm
         {
             var button = new Button { Content = label, IsEnabled = hasFile, HorizontalAlignment = HorizontalAlignment.Left };
             AutomationProperties.SetName(button, label + (mode == "Screenshot" ? "截图" : "录屏"));
-            button.Click += async (_, _) => await RunActionAsync(mode, action);
+            button.Click += async (_, _) => await RunActionAsync(button, mode, action);
             panel.Children.Add(button);
         }
         return panel;
     }
-    async Task RunActionAsync(string mode, string action)
+    bool _actionRunning;
+    async Task RunActionAsync(Button source, string mode, string action)
     {
+        if (_actionRunning) return;
+        _actionRunning = true;
+        source.IsEnabled = false;
         try
         {
             await PreferencesBridge.RunCaptureRecentActionAsync(mode, action, _lifetime);
@@ -78,6 +82,11 @@ internal sealed class CaptureActivitySettingsForm
         }
         catch (OperationCanceledException) { }
         catch { if (!_lifetime.IsCancellationRequested) _summary.Text = "最近结果不可用或无法执行该操作，请刷新后重试。"; }
+        finally
+        {
+            _actionRunning = false;
+            if (!_lifetime.IsCancellationRequested) source.IsEnabled = true;
+        }
     }
     static string Outcome(string state) => state switch { "off" => "已关闭", "success" => "完成", "failed" => "失败", "pending" => "等待处理", _ => "未执行" };
     internal static string StateLabel(string state, string reason) => (state, reason) switch

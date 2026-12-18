@@ -60,6 +60,9 @@ internal static class Anchor
                 return default;
 
             var form = new Native.COMPOSITIONFORM();
+            Native.GetWindowThreadProcessId(ime, out uint imePid);
+            if (imePid != (uint)Environment.ProcessId)
+                return default;
             IntPtr sent = Native.SendMessageTimeout(
                 ime,
                 Native.WM_IME_CONTROL,

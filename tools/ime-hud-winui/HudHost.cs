@@ -45,6 +45,8 @@ internal sealed class HudHost : IDisposable
     TranslationPanelHost? _panel;
     ToolboxSettingsWindow? _settings;
     ToolboxTray? _tray;
+    CaretTrackerService? _caretTracker;
+    ThemeHostedService? _themeHosted;
     IslandSystemBackdrop? _islandBackdrop;
     Storyboard? _showStoryboard;
     Storyboard? _hideStoryboard;
@@ -133,6 +135,10 @@ internal sealed class HudHost : IDisposable
         {
             try { _tray = new ToolboxTray(_hwnd, ShowSettings, _dispatcher); }
             catch (Exception error) { HudLog.Line("toolbox-tray=init-failed kind=" + error.GetType().Name); }
+            try { _caretTracker = new CaretTrackerService(); }
+            catch (Exception error) { HudLog.Line("caret-tracker=init-failed kind=" + error.GetType().Name); }
+            try { _themeHosted = new ThemeHostedService(_hwnd); }
+            catch (Exception error) { HudLog.Line("theme-hosted=init-failed kind=" + error.GetType().Name); }
         }
     }
 
@@ -272,17 +278,29 @@ internal sealed class HudHost : IDisposable
                 HudLog.Line("ping");
                 break;
             case Protocol.Kind.State:
+            {
+                int sx = message.X;
+                int sy = message.Y;
+                string src = message.AnchorSource;
+                if (!Protocol.IsRealCaretSource(src) && _caretTracker != null && message.TargetHwnd != 0
+                    && _caretTracker.TryResolve(new IntPtr(message.TargetHwnd), out int cx, out int cy, out _, out string trackedSrc))
+                {
+                    sx = cx;
+                    sy = cy;
+                    src = trackedSrc;
+                }
                 ShowState(
                     message.State,
                     logFocus: true,
-                    message.X,
-                    message.Y,
+                    sx,
+                    sy,
                     message.Dpi,
                     message.DurationMs,
                     message.TargetHwnd,
-                    anchorSource: message.AnchorSource,
+                    anchorSource: src,
                     animate: true);
                 break;
+            }
             case Protocol.Kind.Move:
                 MoveTo(message);
                 break;
@@ -321,6 +339,10 @@ internal sealed class HudHost : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        if (!_closing && _hwnd != IntPtr.Zero)
+            try { CloseHud("dispose"); } catch { }
+        try { _themeHosted?.Dispose(); } catch { }
+        try { _caretTracker?.Dispose(); } catch { }
         try { _tray?.Dispose(); } catch { }
         try { _uiSettings.ColorValuesChanged -= OnColorValuesChanged; } catch { }
         try { _cycleTimer.Tick -= OnCycleTick; } catch { }
@@ -792,6 +814,7 @@ internal sealed class HudHost : IDisposable
     IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
         if (_tray?.HandleMessage(msg, wParam, lParam) == true) return IntPtr.Zero;
+        if (_themeHosted?.HandleWindowMessage(msg, wParam) == true) return IntPtr.Zero;
         switch (msg)
         {
             case Native.WM_MOUSEACTIVATE:
@@ -832,6 +855,7 @@ internal sealed class HudHost : IDisposable
                 {
                     HudLog.Line("resume wparam=" + wParam.ToInt32());
                     SyncThemeFromSystem("resume");
+                    _themeHosted?.OnPowerResume();
                 }
                 break;
             case Native.WM_DPICHANGED:

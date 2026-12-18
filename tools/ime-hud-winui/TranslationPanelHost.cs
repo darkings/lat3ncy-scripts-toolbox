@@ -115,7 +115,6 @@ internal sealed class TranslationPanelHost : IDisposable
         Native.HideNoActivate(_hwnd);
         HudLog.Line("translation-host-hidden dpi=" + Native.GetDpiForWindow(_hwnd));
         RegisterForegroundListener();
-        RegisterOutsideClickListener();
         _content.Root.Loaded += OnContentLoadedForBackdrop;
     }
 
@@ -143,7 +142,7 @@ internal sealed class TranslationPanelHost : IDisposable
                 {
                     _actionOwner = new IntPtr(message.ActionOwner);
                     _actionRequest = message.RequestId;
-                    _content.SetSpeechState(message.ActionReady && _result.Ok, message.Speaking);
+                    _content.SetSpeechState(message.ActionReady, message.Speaking);
                     _content.SetWorkflowState(true, message.Busy, message.Speaking);
                     HudLog.Line("translation-actions request=" + _actionRequest
                         + " ready=" + message.ActionReady + " speaking=" + message.Speaking);
@@ -319,6 +318,7 @@ internal sealed class TranslationPanelHost : IDisposable
             RememberCurrentRectIfPinned();
         Native.HideNoActivate(_hwnd);
         _visible = false;
+        UnregisterOutsideClickListener();
         HudLog.Line("translation-hide pinned=" + _pinned
             + " remembered=" + _hasPinnedRect
             + " rect=" + DescribePinnedRect());
@@ -353,6 +353,8 @@ internal sealed class TranslationPanelHost : IDisposable
         _pinned = pinned;
         _content.SetPinned(pinned);
         RememberCurrentRectIfPinned();
+        if (pinned) UnregisterOutsideClickListener();
+        else if (_visible && _mouseHook == IntPtr.Zero) RegisterOutsideClickListener();
         HudLog.Line("translation-pin=" + pinned
             + " remembered=" + _hasPinnedRect
             + " rect=" + DescribePinnedRect());
@@ -362,6 +364,8 @@ internal sealed class TranslationPanelHost : IDisposable
     {
         _pinned = _content.IsPinned;
         RememberCurrentRectIfPinned();
+        if (_pinned) UnregisterOutsideClickListener();
+        else if (_visible && _mouseHook == IntPtr.Zero) RegisterOutsideClickListener();
         HudLog.Line("translation-pin=" + _pinned
             + " from=ui remembered=" + _hasPinnedRect
             + " rect=" + DescribePinnedRect());
@@ -436,6 +440,8 @@ internal sealed class TranslationPanelHost : IDisposable
         _islandBackdrop?.ForceInputActive();
         TryIslandSiteChrome();
         _visible = true;
+        if (!_pinned && _mouseHook == IntPtr.Zero)
+            RegisterOutsideClickListener();
         IntPtr fgAfter = Native.GetForegroundWindow();
         HudLog.Line("translation-show hwnd=" + _hwnd.ToInt64()
             + " fg=" + fgAfter.ToInt64()

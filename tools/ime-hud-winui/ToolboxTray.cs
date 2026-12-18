@@ -86,7 +86,8 @@ internal sealed class ToolboxTray : IDisposable
             string text = "";
             if (File.Exists(path))
             {
-                using var reader = new StreamReader(path);
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
                 char[] buffer = new char[16385];
                 int count = await reader.ReadBlockAsync(buffer.AsMemory());
                 if (count > 16384) throw new InvalidDataException();

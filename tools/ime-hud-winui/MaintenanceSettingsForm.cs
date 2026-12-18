@@ -124,7 +124,7 @@ internal sealed class MaintenanceSettingsForm
     static string FailureText(string failure) => failure switch
     {
         "deploy_failed" => "部署失败", "restore_failed" => "恢复失败", "verification_failed" => "验证失败",
-        "cancelled" => "已取消", _ => "未记录具体原因",
+        "stage_not_cancellable" => "当前阶段不可取消", "cancelled" => "已取消", _ => "未记录具体原因",
     };
     void Feedback(string text, InfoBarSeverity severity)
     { _feedback.Message = text; _feedback.Severity = severity; _feedback.IsOpen = true; }

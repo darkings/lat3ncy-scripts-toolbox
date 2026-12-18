@@ -60,6 +60,56 @@ internal static class PreferencesBridge
     public static Task<JsonElement> RunSearchCatalogAsync(CancellationToken cancellation) =>
         RunHelperAsync("toolbox_settings_search.py", null, cancellation, Array.Empty<string>(), 131072);
 
+    static readonly Lazy<string> ResolvedPython = new(LocatePythonExe);
+
+    static string LocatePythonExe()
+    {
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (string rawDir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (rawDir.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase)) continue;
+                string candidate = Path.Combine(rawDir, "python.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[] fallbacks =
+        [
+            Path.Combine(userProfile, "scoop", "apps", "python", "current", "python.exe"),
+            @"D:\Applications\Scoop\apps\python\current\python.exe",
+            Path.Combine(localAppData, "Programs", "Python", "Python314", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python312", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python311", "python.exe"),
+        ];
+        foreach (string c in fallbacks)
+            if (File.Exists(c)) return c;
+        return "python.exe";
+    }
+
+    static async Task<(string Text, bool Overflow)> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    {
+        var sb = new StringBuilder(Math.Min(maxChars, 4096));
+        char[] buf = new char[4096];
+        bool overflow = false;
+        while (true)
+        {
+            int n = await reader.ReadAsync(buf.AsMemory(), ct);
+            if (n == 0) break;
+            if (!overflow)
+            {
+                if (sb.Length + n > maxChars)
+                    overflow = true;
+                else
+                    sb.Append(buf, 0, n);
+            }
+        }
+        return (sb.ToString(), overflow);
+    }
+
     static async Task<JsonElement> RunHelperAsync(string filename, object? request, CancellationToken cancellation,
                                                  string[] arguments, int limit, string? probeTools = null, int seconds = 10)
     {
@@ -78,7 +128,7 @@ internal static class PreferencesBridge
         if (helper == null)
             throw new InvalidOperationException("settings_unavailable");
 
-        var start = new ProcessStartInfo("python.exe")
+        var start = new ProcessStartInfo(ResolvedPython.Value)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -101,15 +151,15 @@ internal static class PreferencesBridge
         });
         try
         {
-            Task<string> output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            Task<string> error = process.StandardError.ReadToEndAsync(timeout.Token);
+            Task<(string Text, bool Overflow)> output = ReadBoundedAsync(process.StandardOutput, limit, timeout.Token);
+            Task<(string Text, bool Overflow)> error = ReadBoundedAsync(process.StandardError, 8192, timeout.Token);
             if (request != null)
                 await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
-            string json = await output;
-            await error; // drain, never display private exception/provider details
-            if (json.Length > limit)
+            var (json, overflow) = await output;
+            await error; // drain bounded, never display private exception/provider details
+            if (overflow || json.Length > limit)
                 throw new InvalidOperationException("settings_unavailable");
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement result = doc.RootElement;
@@ -119,7 +169,7 @@ internal static class PreferencesBridge
                 bool fixedValidation = code != null && (code.StartsWith("invalid_", StringComparison.Ordinal)
                     || code.StartsWith("hotkey_conflict_", StringComparison.Ordinal))
                     && code.Length <= 100 && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.');
-                throw new InvalidOperationException(code is "settings_changed_reload" or "protected_config_manual" or "reload_busy" or "reload_capture_busy" or "reload_capture_unavailable" or "reload_disabled" || fixedValidation ? code : "settings_unavailable");
+                throw new InvalidOperationException(code is "settings_changed_reload" or "protected_config_manual" or "reload_busy" or "reload_capture_busy" or "reload_capture_unavailable" or "reload_disabled" or "stage_not_cancellable" || fixedValidation ? code : "settings_unavailable");
             }
             if (request != null && ProbeTools != null && ProbeAfterWrite is { } afterWrite)
                 await afterWrite().WaitAsync(timeout.Token);

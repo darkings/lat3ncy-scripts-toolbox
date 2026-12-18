@@ -1017,12 +1017,14 @@ internal static class Native
         ShowWindow(hwnd, SW_HIDE);
     }
 
+    const int MaxCopyDataBytes = 1024 * 1024;
+
     public static string? ReadCopyData(IntPtr lParam)
     {
         if (lParam == IntPtr.Zero)
             return null;
         var cds = Marshal.PtrToStructure<COPYDATASTRUCT>(lParam);
-        if (cds.lpData == IntPtr.Zero || cds.cbData <= 0)
+        if (cds.dwData != (IntPtr)Protocol.CopyDataId || cds.lpData == IntPtr.Zero || cds.cbData <= 0 || cds.cbData > MaxCopyDataBytes)
             return null;
         int chars = cds.cbData / 2;
         return Marshal.PtrToStringUni(cds.lpData, chars);

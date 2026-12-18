@@ -28,6 +28,13 @@ if (-not (Test-Path -LiteralPath $bgExe -PathType Leaf)) {
     throw "Missing $bgExe. Run .\scripts\Build-Toolbox.ps1 first."
 }
 
+# Ensure out\ and tools\ime-hud-winui\out\ run at Medium IL (not inherited Low IL from repo)
+foreach ($binDir in @($outDir, (Join-Path $repoRoot 'tools\ime-hud-winui\out'))) {
+    if (Test-Path -LiteralPath $binDir -PathType Container) {
+        & icacls.exe $binDir /setintegritylevel '(OI)(CI)M' /T /C /Q 2>$null | Out-Null
+    }
+}
+
 # 1) Watchdog task (Limited / current user, windowless WinExe, zero VBS)
 $watchdogAction = New-ScheduledTaskAction -Execute $bgExe -Argument 'watchdog' -WorkingDirectory $repoRoot
 $watchdogLogon = New-ScheduledTaskTrigger -AtLogOn

@@ -128,9 +128,15 @@ internal sealed class ThemeHostedService : IDisposable
                 _transitionTimer.Change(delay, Timeout.InfiniteTimeSpan);
         }
         catch (OperationCanceledException) { }
+        catch (UnauthorizedAccessException ex)
+        {
+            HudLog.Line($"theme-hosted-error reason={reason} kind=UnauthorizedAccessException hint=low-integrity-or-acl msg={ex.Message}");
+            if (!_disposed)
+                _transitionTimer.Change(TimeSpan.FromMinutes(15), Timeout.InfiniteTimeSpan);
+        }
         catch (Exception ex)
         {
-            HudLog.Line($"theme-hosted-error reason={reason} kind={ex.GetType().Name}");
+            HudLog.Line($"theme-hosted-error reason={reason} kind={ex.GetType().Name} msg={ex.Message}");
             if (!_disposed)
                 _transitionTimer.Change(TimeSpan.FromMinutes(15), Timeout.InfiniteTimeSpan);
         }

@@ -10,6 +10,8 @@ screenshot_ocr = true
 screenshot_translate = true
 next_wallpaper = true
 toggle_rgb = true
+switch_scene = true
+connect_rdp = true
 
 [maintenance]
 restart_autohotkey = true

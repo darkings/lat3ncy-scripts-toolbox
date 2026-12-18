@@ -16,6 +16,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_lib\settings.ps1')
+if(-not(Test-ToolboxRaycastCommandEnabled -Command 'switch-scene')){exit 0}
 . (Join-Path $PSScriptRoot '_lib\notify.ps1')
 
 trap {
@@ -59,5 +61,5 @@ $labels = @{
   'restore'      = '已恢复切换前状态'
 }
 $label = if ($labels.ContainsKey($Scene)) { $labels[$Scene] } else { $Scene }
-Show-SystemToast -Title "场景已切换" -Message $label | Out-Null
+Show-ToolboxSuccessToast -Title "场景已切换" -Message $label | Out-Null
 exit 0

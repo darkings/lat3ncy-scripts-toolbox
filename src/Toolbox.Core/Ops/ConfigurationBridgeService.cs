@@ -74,6 +74,8 @@ public static partial class ConfigurationBridgeService
                 BoolF("commands.screenshot_translate", "截图翻译", true, "共用截图识别、翻译与朗读功能的设置和总开关。"),
                 BoolF("commands.next_wallpaper", "下一张壁纸", true, "目录和锁屏联动共用“主题、壁纸与背光”设置。"),
                 BoolF("commands.toggle_rgb", "切换灯光", true, "设备与效果共用“氛围灯”设置；临时熄灯与功能总开关不同。"),
+                BoolF("commands.switch_scene", "场景切换", true, "一键切换工作/演示/游戏场景并支持恢复切换前状态。"),
+                BoolF("commands.connect_rdp", "连接 RDP", true, "从本地 resources/rdp/profiles.toml 启动配置的远程桌面主机。"),
                 BoolF("maintenance.restart_autohotkey", "重启工具箱", true, "允许从 Raycast 手动重启 AHK/HUD；保存此项不会重启。"),
                 BoolF("maintenance.reload_ime_hud", "重建界面与定位器", true, "需同时启用“重启工具箱”；保存此项不会编译或停止进程。"),
                 BoolF("maintenance.diagnose_ime_hud_anchor", "诊断光标定位", true, "默认只读；命令的 Restart 参数仍是单独的显式操作。"),

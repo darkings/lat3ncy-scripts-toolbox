@@ -114,10 +114,10 @@ def apply_action(mode: str, action: str) -> dict:
         else:
             subprocess.Popen(['explorer.exe', '/select,', str(path)])
     else:
-        script = ROOT / 'tools' / 'raycast-scripts' / 'capture' / 'Apply-CaptureResult.ps1'
-        host = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        subprocess.run([str(host), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(script),
-                        '-Path', str(path), '-Mode', mode], check=True, timeout=20, capture_output=True,
+        cli = ROOT / 'out' / 'toolbox-cli.exe'
+        if not cli.is_file():
+            raise ValueError('capture_action_failed')
+        subprocess.run([str(cli), 'capture', 'copy', str(path)], check=True, timeout=15, capture_output=True,
                        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
     return {'status': 'ok', 'applied': action}
 

@@ -170,6 +170,11 @@ internal static class Program
             Console.WriteLine(JsonSerializer.Serialize(outcome));
             return outcome.State is "completed" or "partial" or "processing_disabled" or "stopped" ? 0 : 1;
         }
+        if (sub == "copy" && args.Length >= 2)
+        {
+            string target = GetOption(args, "--path") ?? args[1];
+            return CaptureService.TryCopyFileDropToClipboard(target) ? 0 : 1;
+        }
         return UnknownCommand("capture " + sub);
     }
 
@@ -200,9 +205,18 @@ internal static class Program
         if (string.IsNullOrEmpty(text) && Console.IsInputRedirected)
             text = await Console.In.ReadToEndAsync();
 
-        string? src = GetOption(args, "--source");
-        string? tgt = GetOption(args, "--target");
+        string? src = GetOption(args, "--source") ?? GetOption(args, "--source-language");
+        string? tgt = GetOption(args, "--target") ?? GetOption(args, "--target-language");
+        string? outputFile = GetOption(args, "--output-file");
         var outcome = await engine.TranslateAsync(text ?? "", src, tgt);
+        if (!string.IsNullOrWhiteSpace(outputFile))
+        {
+            string protocol = outcome.Ok
+                ? $"status=ok\nengine={outcome.Engine}\nsource={outcome.SourceLang}\ntarget={outcome.TargetLang}\ncached={(outcome.Cached ? 1 : 0)}\nfallback=none\ntext={outcome.Text}\n"
+                : $"status=error\ncode={outcome.ErrorCode ?? "internal"}\nengine={outcome.Engine}\nmessage={outcome.ErrorMessage ?? "翻译失败"}\ndetail={outcome.ErrorMessage ?? ""}\n";
+            AtomicFile.WriteTextAtomic(outputFile, protocol);
+            return 0;
+        }
         Console.WriteLine(JsonSerializer.Serialize(outcome));
         return outcome.Ok ? 0 : 1;
     }

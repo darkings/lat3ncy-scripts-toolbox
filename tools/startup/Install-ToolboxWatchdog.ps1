@@ -1,7 +1,7 @@
 # Install-ToolboxWatchdog.ps1
 # Register/update the Lat3ncyToolbox-Watchdog task: runs at logon and every 5 minutes,
-# starts ahk/main.ahk when it is not running. The task launches a no-argument VBS
-# (Watchdog-Launch.vbs) so no console window is allocated and no nested quoting is needed.
+# starts ahk/main.ahk when it is not running. Prefers windowless out\toolbox-bg.exe
+# (zero VBS shims, real exit codes); falls back to hidden powershell.exe if not built yet.
 # Idempotent. Requires an elevated shell (task registration is denied otherwise).
 #
 # ASCII only on purpose (PowerShell 5.1 parses BOM-less files as ANSI).
@@ -10,19 +10,17 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $watchdogBg = Join-Path $repoRoot 'out\toolbox-bg.exe'
-$watchdogVbs = Join-Path $PSScriptRoot 'Watchdog-Launch.vbs'
 $ensureScript = Join-Path $PSScriptRoot 'Ensure-ToolboxRunning.ps1'
 $taskName = 'Lat3ncyToolbox-Watchdog'
 
 if (Test-Path -LiteralPath $watchdogBg -PathType Leaf) {
   $action = New-ScheduledTaskAction -Execute $watchdogBg -Argument 'watchdog' -WorkingDirectory $repoRoot
 } else {
-  foreach ($p in @($watchdogVbs, $ensureScript)) {
-    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
-      throw "Missing file: $p"
-    }
+  if (-not (Test-Path -LiteralPath $ensureScript -PathType Leaf)) {
+    throw "Missing file: $ensureScript"
   }
-  $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('//B "{0}"' -f $watchdogVbs)
+  $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $action = New-ScheduledTaskAction -Execute $psExe -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $ensureScript)
 }
 
 # Trigger: once at logon, then every 5 minutes for a long horizon.

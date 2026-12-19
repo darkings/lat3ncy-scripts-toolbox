@@ -108,6 +108,7 @@ internal sealed class TranslationPanelHost : IDisposable
         _content.DragRequested += (_, _) => BeginCaptionDrag();
         _content.ExportRequested += (_, _) => ExportCurrentMarkdown();
         _content.HistoryEntrySelected += (_, pair) => LoadHistoryPair(pair.Source, pair.Result);
+        _content.AiActionRequested += (_, action) => _ = RunAiActionAsync(action);
         _xamlSource.Content = _content.Root;
         ResizeIsland();
 
@@ -296,6 +297,37 @@ internal sealed class TranslationPanelHost : IDisposable
         _content.SetSource(_source, keepResult: true);
         _content.SetResult(_result);
         HudLog.Line("translation-history-loaded chars=" + _result.CharCount);
+    }
+
+    async Task RunAiActionAsync(string action)
+    {
+        if (!_source.Ok || string.IsNullOrWhiteSpace(_source.DisplayText)) return;
+        string sourceText = _source.DisplayText;
+        _content.SetResult(TranslationResult.FromExplicit("AI 处理中…"));
+        try
+        {
+            string repo = Lat3ncyToolbox.Core.Config.RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            var engine = new Lat3ncyToolbox.Core.Translate.TranslationEngine(repo);
+            var (_, text) = await Task.Run(() => engine.RunPromptActionAsync(sourceText, action));
+            if (_closing || _disposed) return;
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (_closing || _disposed) return;
+                _result = TranslationResult.FromExplicit(text);
+                _content.SetResult(_result);
+                HudLog.Line("translation-ai-action=" + action + " chars=" + _result.CharCount);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (_closing || _disposed) return;
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (_closing || _disposed) return;
+                _result = TranslationResult.FromExplicit("AI 请求失败：" + ex.GetType().Name);
+                _content.SetResult(_result);
+            });
+        }
     }
 
     void Copy(string requestedTarget)

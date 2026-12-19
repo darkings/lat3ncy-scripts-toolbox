@@ -188,6 +188,64 @@ public sealed partial class TranslationEngine
         }
     }
 
+    public async Task<(bool Ok, string Text)> RunPromptActionAsync(string text, string action, CancellationToken ct = default)
+    {
+        string trimmed = text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(trimmed))
+            return (false, "没有可处理的原文");
+
+        var cfg = TomlDocumentStore.LoadFile(ConfigPath);
+        string baseUrl = cfg.GetString("openai.base_url", "").TrimEnd('/');
+        string model = cfg.GetString("openai.model", "translategemma");
+        if (string.IsNullOrWhiteSpace(baseUrl))
+            return (false, "请先在「翻译设置 → 高级设置」中填写 OpenAI / Ollama 接口地址（openai.base_url）。");
+
+        string systemPrompt = action.Trim().ToLowerInvariant() switch
+        {
+            "polish" => "You are a concise writing editor. Polish the user's text into natural, clear, idiomatic English. Output ONLY the polished text without explanation.",
+            "summarize" => "You are a concise assistant. Summarize the key points of the user's text in Simplified Chinese using short bullet points.",
+            "explain" => "You are a senior software engineer. Explain what the user's code or technical snippet does concisely in Simplified Chinese.",
+            _ => "Respond concisely in Simplified Chinese."
+        };
+
+        try
+        {
+            string? apiKey = CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride);
+            string payload = JsonSerializer.Serialize(new
+            {
+                model,
+                temperature = 0.2,
+                messages = new[]
+                {
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = trimmed }
+                }
+            });
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
+            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+            string body = await SendBoundedAsync(req, ct);
+            using var doc = JsonDocument.Parse(body);
+            string content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
+            return (true, content.Trim());
+        }
+        catch (AuthFailedException ex)
+        {
+            return (false, $"AI 鉴权失败（{ex.Message}），请检查 OpenAI API Key。");
+        }
+        catch (TaskCanceledException)
+        {
+            return (false, "AI 请求超时，请检查本地 Ollama 或接口连接。");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"AI 请求失败（{ex.GetType().Name}）");
+        }
+    }
+
     private static List<string> BuildEngineChain(string primary, TomlDocumentStore.TomlDocument cfg)
     {
         var chain = new List<string> { primary };

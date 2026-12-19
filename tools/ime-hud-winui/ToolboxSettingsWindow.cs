@@ -291,8 +291,9 @@ internal sealed partial class ToolboxSettingsWindow : Window
                             module => _moduleValues.GetValueOrDefault(module) && !_reloading && !_startingReload, SelectModule,
                             () => PreferencesBridge.RunMaintenanceCenterAsync(_lifetime.Token),
                             () => PreferencesBridge.RequestMaintenanceCancelAsync(_lifetime.Token)).Root;
-                        form.Root.Children.Add(scenes); form.Root.Children.Add(diagnostic); form.Root.Children.Add(maintenance);
-                        _searchSections["general:scenes"] = scenes; _searchSections["general:diagnostics"] = diagnostic; _searchSections["general:maintenance"] = maintenance;
+                        var transfer = CreateConfigTransferCard();
+                        form.Root.Children.Add(scenes); form.Root.Children.Add(transfer); form.Root.Children.Add(diagnostic); form.Root.Children.Add(maintenance);
+                        _searchSections["general:scenes"] = scenes; _searchSections["general:transfer"] = transfer; _searchSections["general:diagnostics"] = diagnostic; _searchSections["general:maintenance"] = maintenance;
                     }
                     form.Edited += () => Edited(page); _controlForms[page] = form; _pages[page] = form.Root;
                 }

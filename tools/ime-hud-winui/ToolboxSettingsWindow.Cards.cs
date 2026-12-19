@@ -1,4 +1,8 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.SystemInfra;
 using Lat3ncyToolbox.Core.Theme;
 using Lat3ncyToolbox.Core.Translate;
 using Microsoft.UI.Xaml;
@@ -68,5 +72,133 @@ internal sealed partial class ToolboxSettingsWindow
         inner.Children.Add(state);
         inner.Children.Add(clearBtn);
         return new StackPanel { Padding = new Thickness(24, 0, 24, 8), Children = { SettingsUi.Card(inner) } };
+    }
+
+    Expander CreateConfigTransferCard()
+    {
+        var feedback = SettingsUi.Hint("导出脱敏配置包（不含任何密钥、日志或本机私有路径）；导入前会先预览变更项。");
+        var exportBtn = new Button { Content = "导出配置包…" };
+        var importBtn = new Button { Content = "导入配置包…" };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(exportBtn);
+        actions.Children.Add(importBtn);
+
+        static async Task<(int Code, string Stdout)> RunTransferAsync(string repo, string args, CancellationToken ct)
+        {
+            string script = Path.Combine(repo, "tools", "toolbox_config_transfer.py");
+            var psi = new ProcessStartInfo("python.exe", $"\"{script}\" {args}")
+            {
+                WorkingDirectory = repo,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+            psi.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("python_launch_failed");
+            var errTask = proc.StandardError.ReadToEndAsync(ct);
+            string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+            _ = await errTask;
+            return (proc.ExitCode, stdout);
+        }
+
+        exportBtn.Click += async (_, _) =>
+        {
+            exportBtn.IsEnabled = importBtn.IsEnabled = false;
+            try
+            {
+                var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id)
+                {
+                    SuggestedFileName = "lat3ncy-toolbox-config"
+                };
+                picker.FileTypeChoices.Add("JSON 配置包", new List<string> { ".json" });
+                var picked = await picker.PickSaveFileAsync();
+                if (picked == null) return;
+
+                feedback.Text = "正在导出脱敏配置包…";
+                string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+                var (code, stdout) = await Task.Run(() => RunTransferAsync(repo, "--export", _lifetime.Token), _lifetime.Token);
+                if (code != 0 || string.IsNullOrWhiteSpace(stdout))
+                {
+                    feedback.Text = "导出失败，请检查 Python 运行环境。";
+                    return;
+                }
+                AtomicFile.WriteTextAtomic(picked.Path, stdout);
+                feedback.Text = "已导出配置包：" + Path.GetFileName(picked.Path);
+            }
+            catch (Exception ex) { feedback.Text = "导出失败：" + ex.Message; }
+            finally { exportBtn.IsEnabled = importBtn.IsEnabled = true; }
+        };
+
+        importBtn.Click += async (_, _) =>
+        {
+            exportBtn.IsEnabled = importBtn.IsEnabled = false;
+            try
+            {
+                var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+                picker.FileTypeFilter.Add(".json");
+                var picked = await picker.PickSingleFileAsync();
+                if (picked == null) return;
+
+                feedback.Text = "正在预览配置变更…";
+                string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+                string quoted = ProcessIdentity.QuoteCommandLineArg(picked.Path);
+                var (pCode, pOut) = await Task.Run(() => RunTransferAsync(repo, $"--preview {quoted}", _lifetime.Token), _lifetime.Token);
+                if (pCode != 0 || string.IsNullOrWhiteSpace(pOut))
+                {
+                    feedback.Text = "配置包无效或无法读取。";
+                    return;
+                }
+                using var previewDoc = JsonDocument.Parse(pOut);
+                var previewObj = previewDoc.RootElement.GetProperty("preview");
+                int changeCount = previewObj.GetProperty("changes").GetArrayLength();
+                if (changeCount == 0)
+                {
+                    feedback.Text = "配置包与当前设置完全一致，无需导入。";
+                    return;
+                }
+
+                var confirm = new ContentDialog
+                {
+                    XamlRoot = ((FrameworkElement)Content).XamlRoot,
+                    Title = "确认导入配置包",
+                    Content = $"即将更新 {changeCount} 项非密钥配置（来源：{Path.GetFileName(picked.Path)}）。密钥与本机私有路径不会被覆盖。",
+                    PrimaryButtonText = "确认导入",
+                    CloseButtonText = "取消"
+                };
+                if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    feedback.Text = "已取消导入。";
+                    return;
+                }
+
+                feedback.Text = "正在应用配置包…";
+                var (aCode, _) = await Task.Run(() => RunTransferAsync(repo, $"--apply {quoted}", _lifetime.Token), _lifetime.Token);
+                if (aCode != 0)
+                {
+                    feedback.Text = "导入失败，原配置未受破坏。";
+                    return;
+                }
+                _pages.Clear(); _moduleForms.Clear(); _preferenceForms.Clear(); _controlForms.Clear();
+                feedback.Text = $"已成功导入 {changeCount} 项配置，切换页面即可看到最新值。";
+            }
+            catch (Exception ex) { feedback.Text = "导入失败：" + ex.Message; }
+            finally { exportBtn.IsEnabled = importBtn.IsEnabled = true; }
+        };
+
+        var inner = new StackPanel { Spacing = 8 };
+        inner.Children.Add(actions);
+        inner.Children.Add(feedback);
+        return new Expander
+        {
+            Header = "配置迁移（导出 / 导入）",
+            Content = inner,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
     }
 }

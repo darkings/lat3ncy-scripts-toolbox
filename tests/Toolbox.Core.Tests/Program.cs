@@ -517,6 +517,63 @@ internal static class Program
                 TranslationHistoryService.Clear(store);
                 Assert(TranslationHistoryService.Load(store).Entries.Count == 0, "Clear must empty history entries");
             });
+
+            Run("CredentialsBridgeService supports OpenAI DPAPI save, snapshot & clear roundtrip", () =>
+            {
+                string repo = Path.Combine(tempRoot, "openai-cred-repo");
+                string transDir = Path.Combine(repo, "tools", "translate");
+                Directory.CreateDirectory(transDir);
+                File.WriteAllText(Path.Combine(transDir, "config.toml"), "[openai]\nbase_url = \"\"\nmodel = \"translategemma\"\n");
+                string vault = Path.Combine(tempRoot, "openai.dpapi");
+
+                using var snap = System.Text.Json.JsonDocument.Parse(CredentialsBridgeService.GetSnapshotJson(repo, vault));
+                string rev = snap.RootElement.GetProperty("revision").GetString()!;
+                var providers = snap.RootElement.GetProperty("providers").EnumerateArray().ToArray();
+                Assert(providers.Any(p => p.GetProperty("id").GetString() == "openai"), "openai provider must exist");
+
+                using var saved = System.Text.Json.JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo, new
+                {
+                    provider = "openai",
+                    revision = rev,
+                    changes = new { api_key = "sk-test-12345" }
+                }, vault));
+                var openaiAfterSave = saved.RootElement.GetProperty("providers").EnumerateArray().Single(p => p.GetProperty("id").GetString() == "openai");
+                Assert(openaiAfterSave.GetProperty("fields")[0].GetProperty("source").GetString() == "dpapi", "openai api_key must be stored in dpapi vault");
+                Assert(!File.ReadAllText(Path.Combine(transDir, "config.toml")).Contains("sk-test-12345"), "plaintext secret must never enter config.toml");
+
+                string rev2 = saved.RootElement.GetProperty("revision").GetString()!;
+                using var cleared = System.Text.Json.JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo, new
+                {
+                    provider = "openai",
+                    revision = rev2,
+                    clear = true
+                }, vault));
+                Assert(!CredentialStore.LoadAll(vault).ContainsKey("openai.api_key"), "clear must remove openai.api_key from dpapi vault");
+            });
+
+            await RunAsync("TranslationEngine RunPromptActionAsync and TestProviderAsync fail closed when unconfigured", async () =>
+            {
+                string repo = Path.Combine(tempRoot, "trans-probe-repo");
+                string transDir = Path.Combine(repo, "tools", "translate");
+                Directory.CreateDirectory(transDir);
+                File.WriteAllText(Path.Combine(transDir, "config.toml"), "[openai]\nbase_url = \"\"\nmodel = \"translategemma\"\n");
+                string vault = Path.Combine(tempRoot, "empty.dpapi");
+
+                var engine = new TranslationEngine(repo, vaultPathOverride: vault);
+                var (okPrompt, msgPrompt) = await engine.RunPromptActionAsync("hello world", "polish");
+                Assert(!okPrompt && msgPrompt.Contains("openai.base_url"), "Unconfigured OpenAI endpoint must fail closed with guidance");
+
+                var (okAli, msgAli) = await engine.TestProviderAsync("aliyun");
+                Assert(!okAli && msgAli.Contains("密钥"), "Unconfigured Aliyun probe must report missing credentials");
+            });
+
+            Run("WatchdogService FindAutoHotkeyV2 returns null or an existing executable", () =>
+            {
+                string repo = RepoLocator.FindRepositoryRoot()!;
+                var wd = new WatchdogService(repo);
+                string? found = wd.FindAutoHotkeyV2();
+                Assert(found == null || File.Exists(found), "FindAutoHotkeyV2 must only return an existing path");
+            });
         }
         finally
         {

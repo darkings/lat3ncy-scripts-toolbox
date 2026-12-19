@@ -59,6 +59,7 @@ internal sealed class TranslationPanel
     public event EventHandler<bool>? MenuStateChanged;
     public event EventHandler? ExportRequested;
     public event EventHandler<(string Source, string Result)>? HistoryEntrySelected;
+    public event EventHandler<string>? AiActionRequested;
 
     public bool IsPinned => _pinButton.IsChecked == true;
     public TranslationSource.Result CurrentSource => _source;
@@ -176,6 +177,15 @@ internal sealed class TranslationPanel
             _targetLanguage.Items.Add(item);
         }
         menu.Items.Add(_targetLanguage);
+        var aiMenu = new MenuFlyoutSubItem { Text = "AI 快捷指令" };
+        foreach (var opt in new[] { ("润色英文", "polish"), ("总结要点", "summarize"), ("解释代码", "explain") })
+        {
+            var aiItem = new MenuFlyoutItem { Text = opt.Item1 };
+            string actionKey = opt.Item2;
+            aiItem.Click += (_, _) => AiActionRequested?.Invoke(this, actionKey);
+            aiMenu.Items.Add(aiItem);
+        }
+        menu.Items.Add(aiMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(_copyBoth);
         menu.Items.Add(_exportMarkdown);

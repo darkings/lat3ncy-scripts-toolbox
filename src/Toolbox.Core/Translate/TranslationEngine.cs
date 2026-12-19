@@ -125,6 +125,7 @@ public sealed partial class TranslationEngine
                 string translated = engine switch
                 {
                     "tencent" => await TranslateTencentAsync(trimmed, src, tgt, cfg, ct),
+                    "aliyun" => await TranslateAliyunAsync(trimmed, src, tgt, cfg, ct),
                     "google_gtx" or "google" => await TranslateGoogleGtxAsync(trimmed, src, tgt, ct),
                     "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync(trimmed, src, tgt, cfg, ct),
                     _ => throw new InvalidOperationException($"unsupported_engine:{engine}")
@@ -151,6 +152,40 @@ public sealed partial class TranslationEngine
         }
 
         return new TranslationOutcome(false, "", primary, src, tgt, false, lastError ?? "network", "翻译服务暂时不可用");
+    }
+
+    public async Task<(bool Ok, string Message)> TestProviderAsync(string provider, CancellationToken ct = default)
+    {
+        var cfg = TomlDocumentStore.LoadFile(ConfigPath);
+        string p = provider.Trim().ToLowerInvariant();
+        try
+        {
+            string sample = p switch
+            {
+                "tencent" => await TranslateTencentAsync("hello", "en", "zh", cfg, ct),
+                "aliyun" => await TranslateAliyunAsync("hello", "en", "zh", cfg, ct),
+                "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync("hello", "en", "zh", cfg, ct),
+                _ => throw new InvalidOperationException("unsupported_provider")
+            };
+            string preview = sample.Length > 24 ? sample[..24] + "…" : sample;
+            return (true, $"连通正常（hello → {preview}）");
+        }
+        catch (MissingCredentialsException)
+        {
+            return (false, p == "openai" ? "未配置接口地址（请先在下方高级设置填写 openai.base_url）" : "尚未配置完整密钥");
+        }
+        catch (AuthFailedException ex)
+        {
+            return (false, $"鉴权失败（{ex.Message}），请检查密钥是否正确");
+        }
+        catch (TaskCanceledException)
+        {
+            return (false, "请求超时，请检查网络连接");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"连通失败（{ex.GetType().Name}）");
+        }
     }
 
     private static List<string> BuildEngineChain(string primary, TomlDocumentStore.TomlDocument cfg)
@@ -217,6 +252,66 @@ public sealed partial class TranslationEngine
         }
         return response.GetProperty("TargetText").GetString() ?? "";
     }
+
+    private async Task<string> TranslateAliyunAsync(string text, string src, string tgt, TomlDocumentStore.TomlDocument cfg, CancellationToken ct)
+    {
+        string? accessKeyId = CredentialStore.ResolveSecret("aliyun.access_key_id", "ALIBABA_CLOUD_ACCESS_KEY_ID", _vaultPathOverride)
+            ?? Environment.GetEnvironmentVariable("ALIYUN_ACCESS_KEY_ID");
+        string? accessKeySecret = CredentialStore.ResolveSecret("aliyun.access_key_secret", "ALIBABA_CLOUD_ACCESS_KEY_SECRET", _vaultPathOverride)
+            ?? Environment.GetEnvironmentVariable("ALIYUN_ACCESS_KEY_SECRET");
+        if (string.IsNullOrWhiteSpace(accessKeyId) || string.IsNullOrWhiteSpace(accessKeySecret))
+            throw new MissingCredentialsException();
+
+        string endpoint = cfg.GetString("aliyun.endpoint", "mt.cn-hangzhou.aliyuncs.com").Trim();
+        var parameters = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["AccessKeyId"] = accessKeyId,
+            ["Action"] = "TranslateGeneral",
+            ["Format"] = "JSON",
+            ["FormatType"] = "text",
+            ["Scene"] = "general",
+            ["SignatureMethod"] = "HMAC-SHA1",
+            ["SignatureNonce"] = Guid.NewGuid().ToString("N"),
+            ["SignatureVersion"] = "1.0",
+            ["SourceLanguage"] = src,
+            ["SourceText"] = text,
+            ["TargetLanguage"] = tgt,
+            ["Timestamp"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+            ["Version"] = "2018-10-12"
+        };
+
+        string canonicalizedQuery = string.Join("&", parameters.Select(kv => $"{PercentEncode(kv.Key)}={PercentEncode(kv.Value)}"));
+        string stringToSign = $"POST&%2F&{PercentEncode(canonicalizedQuery)}";
+        using var hmac = new HMACSHA1(Encoding.UTF8.GetBytes(accessKeySecret + "&"));
+        string signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(stringToSign)));
+        string formBody = $"{canonicalizedQuery}&Signature={PercentEncode(signature)}";
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"https://{endpoint}/");
+        req.Content = new StringContent(formBody, Encoding.UTF8, "application/x-www-form-urlencoded");
+
+        string body = await SendBoundedAsync(req, ct);
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("Code", out var codeEl))
+        {
+            string codeStr = codeEl.ValueKind == JsonValueKind.String ? codeEl.GetString() ?? "" : codeEl.GetRawText();
+            if (!string.IsNullOrEmpty(codeStr) && codeStr != "200")
+            {
+                if (codeStr.Contains("AccessKey", StringComparison.OrdinalIgnoreCase)
+                    || codeStr.Contains("Signature", StringComparison.OrdinalIgnoreCase)
+                    || codeStr.Contains("Auth", StringComparison.OrdinalIgnoreCase))
+                    throw new AuthFailedException(codeStr);
+                throw new InvalidOperationException("aliyun_error:" + codeStr);
+            }
+        }
+        return root.GetProperty("Data").GetProperty("Translated").GetString() ?? "";
+    }
+
+    private static string PercentEncode(string value) =>
+        Uri.EscapeDataString(value)
+            .Replace("+", "%20")
+            .Replace("*", "%2A")
+            .Replace("%7E", "~");
 
     private async Task<string> TranslateGoogleGtxAsync(string text, string src, string tgt, CancellationToken ct)
     {

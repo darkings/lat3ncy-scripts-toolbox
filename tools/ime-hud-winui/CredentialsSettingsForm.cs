@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Translate;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -38,10 +40,32 @@ internal sealed class CredentialsSettingsForm
                 var state = SettingsUi.Hint(Describe(field));
                 panel.Children.Add(input); panel.Children.Add(state); fields[key] = (input, state);
             }
-            var clearButton = new Button { Content = "清除已保存密钥", HorizontalAlignment = HorizontalAlignment.Left };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var testButton = new Button { Content = "测试连通" };
+            var clearButton = new Button { Content = "清除已保存密钥" };
+            var probeState = SettingsUi.Hint("");
+            probeState.Visibility = Visibility.Collapsed;
             string providerId = id;
+            testButton.Click += async (_, _) =>
+            {
+                testButton.IsEnabled = false;
+                probeState.Text = "正在测试连通性…";
+                probeState.Visibility = Visibility.Visible;
+                try
+                {
+                    string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+                    var engine = new TranslationEngine(repo);
+                    var (_, msg) = await Task.Run(() => engine.TestProviderAsync(providerId));
+                    probeState.Text = msg;
+                }
+                catch (Exception ex) { probeState.Text = "测试失败：" + ex.GetType().Name; }
+                finally { testButton.IsEnabled = true; }
+            };
             clearButton.Click += (_, _) => ClearRequested?.Invoke(providerId);
-            panel.Children.Add(clearButton);
+            actions.Children.Add(testButton);
+            actions.Children.Add(clearButton);
+            panel.Children.Add(actions);
+            panel.Children.Add(probeState);
             var expander = new Expander { Header = label + "密钥", Content = panel,
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             Root.Children.Add(expander); _searchGroups[id] = expander;

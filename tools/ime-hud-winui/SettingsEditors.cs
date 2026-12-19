@@ -1,10 +1,15 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace Lat3ncyToolbox.ImeHudWinUi;
 
@@ -176,6 +181,7 @@ internal sealed class SettingsHotkeyEditor : UserControl
 {
     readonly ComboBox _modifier = new() { MinWidth = 170 };
     readonly ComboBox _key = new() { IsEditable = true, MinWidth = 110 };
+    readonly ToggleButton _record = new() { Content = "录制" };
     string _original = "";
     bool _loading;
     public event Action? Edited;
@@ -187,16 +193,81 @@ internal sealed class SettingsHotkeyEditor : UserControl
                 string.Join(" + ", modifier.Select(c => c switch { '^' => "Ctrl", '!' => "Alt", '+' => "Shift", _ => "Win" })) });
         foreach (string key in Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).Concat(Enumerable.Range(0, 10).Select(n => n.ToString()))
             .Concat(Enumerable.Range(1, 24).Select(n => "F" + n)).Concat(new[] { "Tab", "Space", "Enter", "Esc", "Backspace", "Delete", "Home", "End", "PgUp", "PgDn", "Up", "Down", "Left", "Right", ".", ",", "/", "` / ~" })) _key.Items.Add(key);
+        AutomationProperties.SetName(_record, "录制快捷键");
+        ToolTipService.SetToolTip(_record, "点击后直接按下目标组合键；按 Esc 取消");
+        _record.Checked += (_, _) => { _record.Content = "请按键…"; _record.Focus(FocusState.Programmatic); };
+        _record.Unchecked += (_, _) => _record.Content = "录制";
+        _record.LostFocus += (_, _) => { if (_record.IsChecked == true) _record.IsChecked = false; };
+        _record.PreviewKeyDown += OnRecordKeyDown;
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        panel.Children.Add(_modifier); panel.Children.Add(_key); Content = panel;
+        panel.Children.Add(_modifier); panel.Children.Add(_key); panel.Children.Add(_record); Content = panel;
         AutomationProperties.SetName(_modifier, "组合修饰键"); AutomationProperties.SetName(_key, "主键");
         _modifier.SelectionChanged += (_, _) => Changed();
         _key.SelectionChanged += (_, _) => Changed();
         _key.TextSubmitted += (_, _) => Changed();
         _key.RegisterPropertyChangedCallback(ComboBox.TextProperty, (_, _) => Changed());
         _key.LostFocus += (_, _) => { if (_key.Text != DisplayKey(CurrentKey(_original))) Changed(); };
-        panel.SizeChanged += (_, _) => panel.Orientation = panel.ActualWidth < 290 ? Orientation.Vertical : Orientation.Horizontal;
+        panel.SizeChanged += (_, _) => panel.Orientation = panel.ActualWidth < 360 ? Orientation.Vertical : Orientation.Horizontal;
         Set(binding);
+    }
+
+    static bool IsKeyDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+
+    void OnRecordKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_record.IsChecked != true) return;
+        e.Handled = true;
+        if (e.Key == VirtualKey.Escape) { _record.IsChecked = false; return; }
+        if (e.Key is VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl
+            or VirtualKey.Menu or VirtualKey.LeftMenu or VirtualKey.RightMenu
+            or VirtualKey.Shift or VirtualKey.LeftShift or VirtualKey.RightShift
+            or VirtualKey.LeftWindows or VirtualKey.RightWindows or VirtualKey.CapitalLock)
+            return;
+
+        string? keyName = MapVirtualKey(e.Key);
+        if (keyName == null) return;
+
+        string prefix = IsKeyDown(VirtualKey.CapitalLock) ? "~CapsLock & " :
+            (IsKeyDown(VirtualKey.Control) ? "^" : "") +
+            (IsKeyDown(VirtualKey.Menu) ? "!" : "") +
+            (IsKeyDown(VirtualKey.Shift) ? "+" : "") +
+            (IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows) ? "#" : "");
+        string recorded = prefix + keyName;
+        string savedOriginal = _original;
+        Set(recorded);
+        _original = savedOriginal;
+        _record.IsChecked = false;
+        Changed();
+    }
+
+    static string? MapVirtualKey(VirtualKey key)
+    {
+        int code = (int)key;
+        if (code is >= (int)VirtualKey.A and <= (int)VirtualKey.Z) return ((char)code).ToString();
+        if (code is >= (int)VirtualKey.Number0 and <= (int)VirtualKey.Number9) return ((char)code).ToString();
+        if (code is >= (int)VirtualKey.F1 and <= (int)VirtualKey.F24) return "F" + (code - (int)VirtualKey.F1 + 1);
+        return key switch
+        {
+            VirtualKey.Tab => "Tab",
+            VirtualKey.Space => "Space",
+            VirtualKey.Enter => "Enter",
+            VirtualKey.Back => "Backspace",
+            VirtualKey.Delete => "Delete",
+            VirtualKey.Home => "Home",
+            VirtualKey.End => "End",
+            VirtualKey.PageUp => "PgUp",
+            VirtualKey.PageDown => "PgDn",
+            VirtualKey.Up => "Up",
+            VirtualKey.Down => "Down",
+            VirtualKey.Left => "Left",
+            VirtualKey.Right => "Right",
+            (VirtualKey)192 => "sc029",
+            (VirtualKey)190 => ".",
+            (VirtualKey)188 => ",",
+            (VirtualKey)191 => "/",
+            _ => null
+        };
     }
     static string CurrentKey(string value) => value.Contains('&') ? value.Split('&')[1].Trim().ToUpperInvariant()
         : Regex.Replace(value, @"^[~$!^+#]*", "").ToUpperInvariant();

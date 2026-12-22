@@ -24,7 +24,7 @@
 | --- | --- | --- | --- |
 | 1 | 旧脚本彻底退场 | 已清理 13 个遗留 `.vbs` / PowerPolicy v1 脚本（保留 `PowerPolicy.Identity.ps1` 供启动/回滚测试复用），恢复断言已迁入 xUnit | 已完成（全量离线与 xUnit 通过） |
 | 2 | 凭证与新引擎启用 | 已补分级 OCR（`ocr-tiered` + `auto` 引擎选项）、翻译面板 TTS 语速菜单与可选 `tools/tts/requirements-sherpa.in`；PyPI 探测（2026-12-22）：系统 Python `3.15.2`、OCR venv `3.14.10`，PyPI 最新 `sherpa-onnx 2.0.4` / `rapidocr 3.10.1` / `windows-capture 2.0.1`（按需独立 venv 启用，不破坏现有 `.venv314` 与锁文件） | 已完成适配与兼容探测；可选模型按需安装验收 |
-| 3 | 设备与恢复验证 | 睡眠恢复、多屏 DPI、耳机切换、RGB 断连与重连 | 待在真实物理硬件上逐项记录结果 |
+| 3 | 设备与恢复验证 | 睡眠恢复（`styx` 盒盖测试已通过）、多屏 DPI、耳机切换、RGB 断连与重连 | `styx` 盒盖已确认正常；其余待在真实物理硬件上逐项记录结果 |
 
 ## 已完成扩展（2026-12-22）
 
@@ -41,6 +41,7 @@
 - **诊断白名单对齐、Sherpa 模型管理与边界收口**：`doctor.py` 与 `support_bundle.py` 补齐 `openai`/`ollama`/`llm` 与 `sherpa` 引擎白名单；新增 `tools/tts/manage-sherpa-models.py`（支持 `--check`、SHA-256 校验、防路径穿越安全解压与原子替换）与 WinUI「离线神经语音（Sherpa-ONNX）」状态卡片；`ocr-tiered` 的 WinRT 阶段优先复用 RPC，`ToolboxDoctorService` 增加 `\Lat3ncyToolbox-PowerPolicy-Updater` 只读注册检查；明确 `tools/translate/translate.py` 仅作未构建 CLI 回退与离线回归参考。
 - **RGB 原生 C# 引擎（Phase 1～3 全量完成）**：在 `src/Toolbox.Core/Rgb/` 实现零外部依赖的 `RgbAmbientMath`、`Hi75HidDriver`（Win32 `HidD_SetFeature` 520B）、`OpenRgbClient`（SDK v0..v4 二进制 TCP）、`ScreenSampler`（零分配 `BitBlt`）、可选 WinRT `WgcScreenSampler`（`Windows.Graphics.Capture`）与 `RgbAmbientService`，接入 `toolbox-cli rgb`、`toolbox-bg rgb-ambient`、`toggle-rgb.ps1` 与 RPC `rgb-status`/`rgb-toggle`；已退役旧 Python RGB 实现（`-61,520` 行），并在 `Build-Toolbox.ps1` 加入发布前自动暂停/恢复原生 `RGB-Ambient`。
 - **双机 Kokoro-82M 离线 TTS 与原生路由追踪**：`styx` 与 `nyx` 均已打通 Python 3.14 + `sherpa-onnx 2.0.4` + Kokoro-82M 离线中英合成，修复 Sherpa 成功日志签名并新增 `[sherpa]` 说话人配置与空闲自动退出预热 worker（`sherpa_worker.py`）；`manage-sherpa-models.py` 补齐截断归档 `EOFError` 结构化错误处理；`TranslationEngine` 与 `toolbox-cli translate` 实现 `--trace-file` 脱敏路由追踪。
+- **热重载、设置面板打磨与自愈巡检**：接入 `theme-reload` RPC / `toolbox-cli theme reload` 替代废弃的 5 个 `Theme-*` 任务；`PowerPolicyHost` 支持 `config.toml` 指纹变更热重载（免 UAC）并修复 `Install-Toolbox.ps1 -SyncPowerPolicyOnly` 交互用户主体保护；设置面板默认落地「常规」页、导航分组分隔线、TTS 试听与预热释放卡片、RGB 状态与按需检测卡片、语速/音调/音量 `Slider + NumberBox` 联动、`openai`/`ollama`/`sherpa` 下拉选项、`hi75.exe` 只读兼容化、`TomlDocumentStore` 严格表头校验与 DPAPI 探针更新；补齐 RGB 构建中断自愈标记（`Build-Toolbox.ps1` + `WatchdogService`）、`doctor` 的 RGB 与 `PowerPolicy` 主体检查，以及主托盘快捷菜单（氛围灯 / 主题 / 壁纸 / 快速体检）。
 
 ## 候选功能
 

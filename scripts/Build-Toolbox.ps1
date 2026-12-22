@@ -15,6 +15,7 @@ $powerOutDir = Join-Path $outDir 'power-policy'
 $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
 $rgbPausedForPublish = $false
 $rgbTaskWasRunning = $false
+$rgbPauseMarker = Join-Path $repoRoot '.tmp\rgb-paused-by-build.flag'
 $rgbRoot = Join-Path $repoRoot 'tools\rgb'
 $rgbRuntimeScript = Join-Path $rgbRoot 'RgbRuntime.ps1'
 $rgbStopScript = Join-Path $rgbRoot 'Stop-Ambient.ps1'
@@ -41,11 +42,22 @@ function Suspend-ToolboxNativeRgbForPublish {
         $ownedTask = Get-RgbOwnedTask -RgbRoot $rgbRoot
         $taskRunning = ($null -ne $ownedTask -and [string]$ownedTask.State -eq 'Running')
     } catch {}
-    if ($nativeProcs.Count -eq 0 -and -not $taskRunning) { return }
+    if ($nativeProcs.Count -eq 0 -and -not $taskRunning) {
+        if (Test-Path -LiteralPath $rgbPauseMarker -PathType Leaf) {
+            $script:rgbPausedForPublish = $true
+            $script:rgbTaskWasRunning = $true
+        }
+        return
+    }
 
     Write-Host "  Pausing native RGB-Ambient before publishing to $outDir..." -ForegroundColor DarkYellow
     $script:rgbTaskWasRunning = $taskRunning
     $script:rgbPausedForPublish = $true
+    try {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $rgbPauseMarker) -Force | Out-Null
+        $markerJson = @{ pausedUtc = [DateTimeOffset]::UtcNow.ToString('O'); taskWasRunning = $taskRunning } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($rgbPauseMarker, $markerJson, [System.Text.UTF8Encoding]::new($false))
+    } catch {}
     if (Test-Path -LiteralPath $rgbStopScript -PathType Leaf) {
         & $rgbStopScript
         if ($LASTEXITCODE -ne 0) {
@@ -80,13 +92,16 @@ function Suspend-ToolboxNativeRgbForPublish {
 }
 
 function Resume-ToolboxNativeRgbAfterPublish {
-    if (-not $script:rgbPausedForPublish) { return }
+    $hasMarker = Test-Path -LiteralPath $rgbPauseMarker -PathType Leaf
+    if (-not $script:rgbPausedForPublish -and -not $hasMarker) { return }
+    $recoveredFromMarker = -not $script:rgbPausedForPublish -and $hasMarker
     $script:rgbPausedForPublish = $false
     try {
         if (-not (Test-Path -LiteralPath $rgbRuntimeScript -PathType Leaf)) { return }
         . $rgbRuntimeScript
         $running = $false
-        if ($script:rgbTaskWasRunning) {
+        $tryTask = $script:rgbTaskWasRunning -or $recoveredFromMarker
+        if ($tryTask) {
             try {
                 Start-ScheduledTask -TaskName 'RGB-Ambient' -TaskPath '\' -ErrorAction Stop
                 $deadline = [DateTime]::UtcNow.AddSeconds(2.0)
@@ -105,6 +120,7 @@ function Resume-ToolboxNativeRgbAfterPublish {
             $running = ($LASTEXITCODE -eq 0)
         }
         if ($running) {
+            Remove-Item -LiteralPath $rgbPauseMarker -Force -ErrorAction SilentlyContinue
             Write-Host "  Resumed native RGB-Ambient." -ForegroundColor DarkCyan
         } else {
             Write-Host "  Warning: native RGB-Ambient did not confirm running after publish." -ForegroundColor Yellow

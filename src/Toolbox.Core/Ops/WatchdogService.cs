@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.SystemInfra;
 
 namespace Lat3ncyToolbox.Core.Ops;
@@ -265,7 +266,36 @@ public sealed class WatchdogService
                 TryStartScheduledTask("PowerPolicy");
             }
         }
+        TryRecoverPausedRgb();
         return exitCode;
+    }
+
+    public bool TryRecoverPausedRgb(TimeSpan? staleAge = null, Action<string>? startTaskOverride = null)
+    {
+        string marker = Path.Combine(_repoRoot, ".tmp", "rgb-paused-by-build.flag");
+        if (!File.Exists(marker))
+            return false;
+
+        if (RgbAmbientService.IsWriterMutexHeld())
+        {
+            try { File.Delete(marker); } catch { }
+            return false;
+        }
+
+        if (!ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true))
+        {
+            try { File.Delete(marker); } catch { }
+            return false;
+        }
+
+        TimeSpan age = DateTime.UtcNow - File.GetLastWriteTimeUtc(marker);
+        if (age < (staleAge ?? TimeSpan.FromSeconds(30)))
+            return false;
+
+        _logger.Warn("RGB-Ambient pause marker is stale; recovering scheduled task");
+        (startTaskOverride ?? TryStartScheduledTask)("RGB-Ambient");
+        try { File.Delete(marker); } catch { }
+        return true;
     }
 
     private static void TryStartScheduledTask(string taskName)

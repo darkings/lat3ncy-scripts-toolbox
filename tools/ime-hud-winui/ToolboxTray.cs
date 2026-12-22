@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.SystemInfra;
+using Lat3ncyToolbox.Core.Theme;
 using Microsoft.UI.Dispatching;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -242,12 +244,20 @@ internal sealed class ToolboxTray : IDisposable
                 catch { }
             }
 
+            bool lightsDisabled = File.Exists(RgbAmbientService.GetLightsDisabledFlagPath());
+            bool darkNow = Native.AppsUseDarkMode();
+
             AppendMenuW(menu, MF_STRING, new UIntPtr(1), "打开工具箱设置");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
             AppendMenuW(menu, MF_STRING | (activeScene == "work" ? MF_CHECKED : 0u), new UIntPtr(10), "场景：工作模式");
             AppendMenuW(menu, MF_STRING | (activeScene == "presentation" ? MF_CHECKED : 0u), new UIntPtr(11), "场景：演示模式");
             AppendMenuW(menu, MF_STRING | (activeScene == "gaming" ? MF_CHECKED : 0u), new UIntPtr(12), "场景：游戏模式");
             AppendMenuW(menu, MF_STRING | (canRestore ? 0u : MF_GRAYED), new UIntPtr(13), "场景：恢复切换前");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
+            AppendMenuW(menu, MF_STRING | (lightsDisabled ? 0u : MF_CHECKED), new UIntPtr(20), lightsDisabled ? "氛围灯：恢复亮灯" : "氛围灯：临时熄灯");
+            AppendMenuW(menu, MF_STRING, new UIntPtr(21), darkNow ? "主题：切换为浅色" : "主题：切换为深色");
+            AppendMenuW(menu, MF_STRING, new UIntPtr(22), "壁纸：下一张");
+            AppendMenuW(menu, MF_STRING, new UIntPtr(23), "快速体检");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
             AppendMenuW(menu, MF_STRING, new UIntPtr(2), "隐藏主托盘图标");
             SetForegroundWindow(_owner);
@@ -259,6 +269,10 @@ internal sealed class ToolboxTray : IDisposable
             else if (command == 11) _ = ApplySceneFromMenuAsync("presentation");
             else if (command == 12) _ = ApplySceneFromMenuAsync("gaming");
             else if (command == 13) _ = ApplySceneFromMenuAsync("restore");
+            else if (command == 20) _ = ToggleRgbFromMenuAsync();
+            else if (command == 21) _ = ToggleThemeFromMenuAsync(darkNow);
+            else if (command == 22) _ = NextWallpaperFromMenuAsync();
+            else if (command == 23) _ = RunDoctorFromMenuAsync();
         }
         finally { DestroyMenu(menu); }
     }
@@ -281,6 +295,79 @@ internal sealed class ToolboxTray : IDisposable
                 HudLog.Line("toolbox-tray=scene-failed kind=" + ex.GetType().Name);
                 try { ToastService.Show("场景切换失败", ex.Message); } catch { }
             }
+        }
+    }
+
+    async Task ToggleRgbFromMenuAsync()
+    {
+        try
+        {
+            string? root = _repoRoot;
+            if (root == null) return;
+            var (enabled, _) = await Task.Run(() => RgbAmbientService.ToggleLights(root), _lifetime.Token);
+            ToastService.Show("氛围灯", enabled ? "已恢复亮灯同步" : "已临时熄灯");
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                try { ToastService.Show("氛围灯切换失败", ex.Message); } catch { }
+        }
+    }
+
+    async Task ToggleThemeFromMenuAsync(bool darkNow)
+    {
+        try
+        {
+            string? root = _repoRoot;
+            if (root == null) return;
+            var target = darkNow ? ThemeMode.Light : ThemeMode.Dark;
+            var res = await Task.Run(() => new ThemeSchedulerEngine(root).ApplyModeAsync(target, force: true, _lifetime.Token), _lifetime.Token);
+            if (!res.Applied)
+                ToastService.Show("主题切换失败", res.Summary);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                try { ToastService.Show("主题切换失败", ex.Message); } catch { }
+        }
+    }
+
+    async Task NextWallpaperFromMenuAsync()
+    {
+        try
+        {
+            string? root = _repoRoot;
+            if (root == null) return;
+            var res = await Task.Run(() => new ThemeSchedulerEngine(root).NextWallpaperAsync(_lifetime.Token), _lifetime.Token);
+            if (!res.Ok)
+                ToastService.Show("壁纸切换失败", res.Error ?? "unknown");
+            else if (!res.LockScreenSynced)
+                ToastService.Show("壁纸已切换（锁屏同步失败）", res.Error ?? "unknown");
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                try { ToastService.Show("壁纸切换失败", ex.Message); } catch { }
+        }
+    }
+
+    async Task RunDoctorFromMenuAsync()
+    {
+        try
+        {
+            string? root = _repoRoot;
+            if (root == null) return;
+            var report = await Task.Run(() => ToolboxDoctorService.Run(root, probeRpc: false), _lifetime.Token);
+            var issues = report.Checks.Where(c => c.Status != "ok").Select(c => $"{c.Id}: {c.Summary}").ToArray();
+            string body = issues.Length == 0
+                ? $"{report.OkCount} 项正常，0 警告，0 失败"
+                : $"{report.OkCount} 正常 / {report.WarnCount} 警告 / {report.FailCount} 失败 · {issues[0]}";
+            ToastService.Show("工具箱快速体检", body);
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                try { ToastService.Show("体检失败", ex.Message); } catch { }
         }
     }
 

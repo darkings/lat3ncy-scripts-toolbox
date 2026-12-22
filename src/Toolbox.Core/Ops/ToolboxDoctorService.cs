@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.SystemInfra;
 
 namespace Lat3ncyToolbox.Core.Ops;
@@ -67,7 +68,7 @@ public static class ToolboxDoctorService
         {
             CheckBinaries(root),
             CheckWinUiStamp(root),
-            CheckResidents(root),
+            CheckResidents(root, checkHostTasks: string.IsNullOrWhiteSpace(programFilesOverride)),
             CheckRpc(root, probeRpc),
             CheckPowerPolicySync(root, programFilesOverride),
             CheckPythonRuntimes(root),
@@ -150,7 +151,7 @@ public static class ToolboxDoctorService
         return new DoctorCheck("winui-stamp", "build", "ok", "WinUI build stamp matches", shortOut);
     }
 
-    private static DoctorCheck CheckResidents(string root)
+    private static DoctorCheck CheckResidents(string root, bool checkHostTasks = true)
     {
         var wd = new WatchdogService(root);
         bool ahk = wd.IsAhkRunning();
@@ -158,8 +159,19 @@ public static class ToolboxDoctorService
         var pp = wd.CheckPowerPolicyHeartbeat();
         string hud = StatusBridgeService.CheckHudState(root, 0, limited: false);
 
-        string status = ahk && hud == "running" && pp.State == "running" && !lease ? "ok" : "warn";
+        bool allOk = ahk && hud == "running" && pp.State == "running" && !lease;
         string summary = $"ahk={(ahk ? "running" : "stopped")}, hud={hud}, power={pp.State}";
+        if (checkHostTasks
+            && ControlsStore.IsModuleEnabled(root, "rgb", defaultWhenMissing: true)
+            && QueryScheduledTaskExists(@"\RGB-Ambient"))
+        {
+            bool rgbRunning = RgbAmbientService.IsWriterMutexHeld();
+            bool lightsOff = File.Exists(RgbAmbientService.GetLightsDisabledFlagPath());
+            summary += $", rgb={(rgbRunning ? (lightsOff ? "paused-off" : "running") : "stopped")}";
+            allOk = allOk && rgbRunning;
+        }
+
+        string status = allOk ? "ok" : "warn";
         string detail = lease ? "deploy_lease_held" : (pp.Pid.HasValue ? $"powerPid={pp.Pid.Value}" : pp.Detail);
         return new DoctorCheck("residents", "runtime", status, summary, detail);
     }
@@ -221,7 +233,15 @@ public static class ToolboxDoctorService
         }
 
         if (drifted.Count == 0)
+        {
+            if (string.IsNullOrWhiteSpace(programFilesOverride))
+            {
+                string ppXml = QueryTaskXml(@"\PowerPolicy");
+                if (!string.IsNullOrEmpty(ppXml) && IsSystemPrincipalXml(ppXml))
+                    return new DoctorCheck("power-policy-sync", "security", "warn", "PowerPolicy task principal is SYSTEM (Session 0)", "re-run Install-Toolbox.ps1 or Updater");
+            }
             return new DoctorCheck("power-policy-sync", "security", "ok", "PowerPolicyHost synced with Program Files", suffix);
+        }
 
         return new DoctorCheck(
             "power-policy-sync",
@@ -265,6 +285,84 @@ public static class ToolboxDoctorService
         catch
         {
             return false;
+        }
+    }
+
+    public static bool IsSystemPrincipalXml(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return false;
+        int start = xml.IndexOf("<UserId>", StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return false;
+        start += "<UserId>".Length;
+        int end = xml.IndexOf("</UserId>", start, StringComparison.OrdinalIgnoreCase);
+        if (end < 0) return false;
+        string userId = xml[start..end].Trim();
+        return userId.Equals("S-1-5-18", StringComparison.OrdinalIgnoreCase)
+            || userId.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase)
+            || userId.EndsWith(@"\SYSTEM", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool QueryScheduledTaskExists(string taskName)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+                Arguments = $"/Query /TN \"{taskName}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return false;
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(); } catch { }
+                return false;
+            }
+            _ = outTask.Result;
+            _ = errTask.Result;
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string QueryTaskXml(string taskName)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+                Arguments = $"/Query /TN \"{taskName}\" /XML",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return "";
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(); } catch { }
+                return "";
+            }
+            string xml = outTask.Result;
+            _ = errTask.Result;
+            return proc.ExitCode == 0 ? xml : "";
+        }
+        catch
+        {
+            return "";
         }
     }
 

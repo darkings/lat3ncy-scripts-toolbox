@@ -1820,6 +1820,47 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Equal("invalid_field", ex.Message);
     }
 
+    [Fact]
+    public void ToolboxDoctorService_IsSystemPrincipalXmlIdentifiesSystemAndUserAccounts()
+    {
+        Assert.True(ToolboxDoctorService.IsSystemPrincipalXml("<Task><Principals><Principal><UserId>S-1-5-18</UserId></Principal></Principals></Task>"));
+        Assert.True(ToolboxDoctorService.IsSystemPrincipalXml("<Task><Principals><Principal><UserId>NT AUTHORITY\\SYSTEM</UserId></Principal></Principals></Task>"));
+        Assert.True(ToolboxDoctorService.IsSystemPrincipalXml("<Task><Principals><Principal><UserId>system</UserId></Principal></Principals></Task>"));
+        Assert.False(ToolboxDoctorService.IsSystemPrincipalXml("<Task><Principals><Principal><UserId>STYX\\Jie</UserId></Principal></Principals></Task>"));
+        Assert.False(ToolboxDoctorService.IsSystemPrincipalXml("<Task><Principals><Principal><UserId>Jie</UserId></Principal></Principals></Task>"));
+        Assert.False(ToolboxDoctorService.IsSystemPrincipalXml(""));
+    }
+
+    [Fact]
+    public void WatchdogService_TryRecoverPausedRgbHonorsStaleThreshold()
+    {
+        string repo = Path.Combine(_tempRoot, "wd-rgb-repo");
+        string tmp = Path.Combine(repo, ".tmp");
+        Directory.CreateDirectory(tmp);
+        string marker = Path.Combine(tmp, "rgb-paused-by-build.flag");
+        File.WriteAllText(marker, "{\"taskWasRunning\":true}");
+
+        var wd = new WatchdogService(repo);
+        var started = new List<string>();
+
+        // Fresh marker must not trigger while a build may still be running.
+        File.SetLastWriteTimeUtc(marker, DateTime.UtcNow);
+        bool freshResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t));
+        Assert.False(freshResult);
+        Assert.Empty(started);
+        Assert.True(File.Exists(marker));
+
+        // Stale marker must recover RGB-Ambient and clear itself.
+        File.SetLastWriteTimeUtc(marker, DateTime.UtcNow.AddMinutes(-2));
+        bool staleResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t));
+        if (!Lat3ncyToolbox.Core.Rgb.RgbAmbientService.IsWriterMutexHeld())
+        {
+            Assert.True(staleResult);
+            Assert.Equal(["RGB-Ambient"], started);
+        }
+        Assert.False(File.Exists(marker));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -41,7 +41,11 @@ try {
             if ($hash -cne $request.($action+'_revision')) { throw 'reload-config-changed' }
             $failureReason='operation_failed'
             switch ($action) {
-                power { & (Join-Path $repo 'tools\power-policy\Restart-PowerPolicy.ps1') | Out-Null }
+                power {
+                    Stop-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction SilentlyContinue
+                    Start-Sleep -Milliseconds 300
+                    Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
+                }
                 theme {
                     $failureReason='ownership'
                     $themeRoot = Join-Path $repo 'tools\theme-scheduler'

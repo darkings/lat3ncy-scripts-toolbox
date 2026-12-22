@@ -123,9 +123,9 @@ public static partial class ConfigurationBridgeService
                 IntF("cache.max_files", "缓存文件数", 2000, 1, 100000),
             ]),
         ["ocr"] = new("ocr", "截图识别", "tools/raycast-scripts/ocr/config.toml",
-            "保存后下次 OCR 生效。截图翻译固定使用本地 RapidOCR；模型文件需先安装，不自动下载。",
+            "保存后下次 OCR 生效。auto 优先使用 WinRT（<100ms），无结果或失败时回退 RapidOCR；模型文件需先安装，不自动下载。",
             [
-                StrF("ocr", "独立 OCR 引擎", "rapidocr", ["system", "winrt", "rapidocr"]),
+                StrF("ocr", "独立 OCR 引擎", "rapidocr", ["system", "winrt", "rapidocr", "auto"]),
                 StrF("model", "模型预设", "default", help: "对应下面的 default / mobile；也支持原文件已有的自定义预设名称。"),
                 StrF("models.default.det", "default 模型 · det", "", help: "留空使用包内置模型；路径相对 OCR 目录。"),
                 StrF("models.default.cls", "default 模型 · cls", "", help: "留空使用包内置模型；路径相对 OCR 目录。"),
@@ -182,7 +182,7 @@ public static partial class ConfigurationBridgeService
                 BoolF("keyboard_backlight.wake_on_mouse_click", "鼠标点击唤醒背光", true),
             ]),
         ["power"] = new("power", "电源与唤醒", "tools/power-policy/config.toml",
-            "保存不立即改电源。需运行 Restart-PowerPolicy.ps1 重启既有任务；命令行显式参数仍优先。任务名前缀变更需手动维护安装。",
+            "保存不立即改电源。需重启 PowerPolicy 计划任务（PowerPolicyHost.exe）生效；命令行显式参数仍优先。任务名前缀变更需手动维护安装。",
             [
                 IntF("general.interval_seconds", "检查间隔（秒）", 1, 1, 60),
                 StrF("general.task_name", "任务名前缀", "PowerPolicy", help: "不能为空，不含路径分隔符或 Windows 文件名保留字符。"),

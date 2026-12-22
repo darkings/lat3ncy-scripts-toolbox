@@ -32,6 +32,7 @@ internal sealed class TranslationPanel
     readonly MenuFlyoutItem _retry = new() { Text = "重试失败段 / 重新翻译", IsEnabled = false };
     readonly MenuFlyoutItem _sourceSpeech = new() { Text = "朗读原文", IsEnabled = false };
     readonly MenuFlyoutSubItem _targetLanguage = new() { Text = "切换目标语言", IsEnabled = false };
+    readonly MenuFlyoutSubItem _speechRateMenu = new() { Text = "朗读语速" };
     readonly MenuFlyoutItem _copyBoth = new() { Text = "复制原文与译文", IsEnabled = false };
     readonly MenuFlyoutItem _exportMarkdown = new() { Text = "导出对照文本 (.md)", IsEnabled = false };
     readonly MenuFlyoutSubItem _aiMenu = new() { Text = "AI 快捷指令" };
@@ -182,6 +183,8 @@ internal sealed class TranslationPanel
             _targetLanguage.Items.Add(item);
         }
         menu.Items.Add(_targetLanguage);
+        PopulateSpeechRateMenu();
+        menu.Items.Add(_speechRateMenu);
         PopulateAiMenu();
         menu.Items.Add(_aiMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -356,6 +359,32 @@ internal sealed class TranslationPanel
         _copyBoth.IsEnabled = bothOk;
         _exportMarkdown.IsEnabled = bothOk;
         SetSpeechState(_speechReady, _speechPlaying);
+    }
+
+    void PopulateSpeechRateMenu()
+    {
+        _speechRateMenu.Items.Clear();
+        foreach (var (label, rate) in new[] { ("0.8x（较慢）", "-20%"), ("1.0x（默认）", "+0%"), ("1.25x（较快）", "+25%"), ("1.5x（快速）", "+50%") })
+        {
+            var item = new MenuFlyoutItem { Text = label };
+            string targetRate = rate;
+            item.Click += (_, _) =>
+            {
+                try
+                {
+                    string repo = Lat3ncyToolbox.Core.Config.RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+                    using var doc = System.Text.Json.JsonDocument.Parse(Lat3ncyToolbox.Core.Ops.PreferencesBridgeService.GetSnapshotJson(repo));
+                    string rev = doc.RootElement.GetProperty("revision").GetString() ?? "";
+                    Lat3ncyToolbox.Core.Ops.PreferencesBridgeService.ApplyRequestJson(repo, new
+                    {
+                        revision = rev,
+                        changes = new { tts = new { rate = targetRate } }
+                    });
+                }
+                catch { }
+            };
+            _speechRateMenu.Items.Add(item);
+        }
     }
 
     void PopulateAiMenu()

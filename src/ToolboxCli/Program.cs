@@ -44,6 +44,7 @@ internal static class Program
                 "translate" => await HandleTranslateAsync(repo, sub),
                 "ai-vision" => await HandleAiVisionAsync(repo, sub),
                 "ocr-winrt" => await HandleOcrWinRtAsync(sub),
+                "ocr-tiered" => await HandleOcrTieredAsync(repo, sub),
                 "credentials" => HandleCredentials(repo, sub),
                 "scene" => HandleScene(repo, sub),
                 "rdp" => HandleRdp(repo, sub),
@@ -376,6 +377,57 @@ internal static class Program
         return 0;
     }
 
+    private static async Task<int> HandleOcrTieredAsync(string repo, string[] args)
+    {
+        string? file = GetOption(args, "--image") ?? (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : null);
+        if (string.IsNullOrWhiteSpace(file) || !File.Exists(file)) return 2;
+        string? lang = GetOption(args, "--lang");
+        bool fallbackRapid = args.Contains("--fallback-rapidocr", StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(file);
+            var (text, lines, elapsedMs) = await WindowsNativeOcrService.RecognizeWithMetricsAsync(bytes, lang);
+            if (!string.IsNullOrWhiteSpace(text) || !fallbackRapid)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { ok = !string.IsNullOrWhiteSpace(text), engine = "winrt", lines, elapsedMs, text }));
+                return string.IsNullOrWhiteSpace(text) ? 1 : 0;
+            }
+        }
+        catch when (fallbackRapid)
+        {
+            // Fall through to RapidOCR
+        }
+
+        string ocrScript = Path.Combine(repo, "tools", "raycast-scripts", "ocr", "ocr.py");
+        string venvPy = Path.Combine(repo, "tools", "raycast-scripts", "ocr", ".venv314", "Scripts", "python.exe");
+        string pythonExe = File.Exists(venvPy) ? venvPy : "python.exe";
+        if (!File.Exists(ocrScript))
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { ok = false, engine = "rapidocr", error = "ocr_script_missing" }));
+            return 1;
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = pythonExe,
+            Arguments = $"\"{ocrScript}\" --image \"{file}\" --stdout",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            StandardOutputEncoding = Encoding.UTF8
+        };
+        using var proc = System.Diagnostics.Process.Start(psi);
+        if (proc == null)
+            return 1;
+        string stdout = await proc.StandardOutput.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        sw.Stop();
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = proc.ExitCode == 0, engine = "rapidocr", elapsedMs = sw.ElapsedMilliseconds, text = stdout.Trim() }));
+        return proc.ExitCode;
+    }
+
     private static int HandleCredentials(string repo, string[] args)
     {
         if (args.Length == 0) return 2;
@@ -613,6 +665,6 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|credentials|scene|rdp|rpc-ping|watchdog|start|status|reveal|open> [options]");
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|ocr-tiered|credentials|scene|rdp|rpc-ping|watchdog|start|status|reveal|open> [options]");
     }
 }

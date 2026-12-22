@@ -1,0 +1,5 @@
+# Optional local neural TTS backend (Kokoro-82M / Piper via sherpa-onnx).
+# Install into a dedicated Python 3.11-3.14 venv without modifying requirements.lock:
+#   uv pip install -r tools/tts/requirements-sherpa.in
+# PyPI probed 2026-12-22: sherpa-onnx 2.0.4 latest (system Python is 3.15.2; OCR venv is 3.14.10).
+sherpa-onnx>=1.12.40

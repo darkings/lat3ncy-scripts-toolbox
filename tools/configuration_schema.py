@@ -76,8 +76,8 @@ MODULES = {
         field('cache.max_files', '缓存文件数', 2000, minimum=1, maximum=100000),
     ]),
     'ocr': dict(title='截图识别', path='tools/raycast-scripts/ocr/config.toml',
-        effect='保存后下次 OCR 生效。截图翻译固定使用本地 RapidOCR；模型文件需先安装，不自动下载。', fields=[
-        field('ocr', '独立 OCR 引擎', 'rapidocr', choices=['system', 'winrt', 'rapidocr']),
+        effect='保存后下次 OCR 生效。auto 优先使用 WinRT（<100ms），无结果或失败时回退 RapidOCR；模型文件需先安装，不自动下载。', fields=[
+        field('ocr', '独立 OCR 引擎', 'rapidocr', choices=['system', 'winrt', 'rapidocr', 'auto']),
         field('model', '模型预设', 'default', help='对应下面的 default / mobile；也支持原文件已有的自定义预设名称。'),
         *[field(f'models.{preset}.{part}', f'{preset} 模型 · {part}', '', help='留空使用包内置模型；路径相对 OCR 目录。')
           for preset in ('default', 'mobile') for part in ('det', 'cls', 'rec')],
@@ -131,7 +131,7 @@ MODULES = {
         field('keyboard_backlight.wake_on_mouse_click', '鼠标点击唤醒背光', True),
     ]),
     'power': dict(title='电源与唤醒', path='tools/power-policy/config.toml',
-        effect='保存不立即改电源。需运行 Restart-PowerPolicy.ps1 重启既有任务；命令行显式参数仍优先。任务名前缀变更需手动维护安装。', fields=[
+        effect='保存不立即改电源。需重启 PowerPolicy 计划任务（PowerPolicyHost.exe）生效；命令行显式参数仍优先。任务名前缀变更需手动维护安装。', fields=[
         field('general.interval_seconds', '检查间隔（秒）', 1, minimum=1, maximum=60),
         field('general.task_name', '任务名前缀', 'PowerPolicy', help='不能为空，不含路径分隔符或 Windows 文件名保留字符。'),
         *[field(f'power.{supply}_{mode}_seconds', f'{label} · {action}（秒，0 永不）', default, minimum=0, maximum=86400)

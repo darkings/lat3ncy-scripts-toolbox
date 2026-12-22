@@ -332,7 +332,19 @@ internal static class Program
         if (candidates.Count == 0) return;
 
         string archivePath = Path.Combine(localRoot, "wake-disabled-devices.json");
-        var recorded = LoadStringList(archivePath);
+        var recorded = RecordWakeDisabledJournal(archivePath, candidates);
+        _ = recorded;
+
+        foreach (string dev in candidates)
+        {
+            RunPowerCfg($"/devicedisablewake {PowerPolicyInfra.QuoteCommandLineArg(dev)}");
+            logger.Info($"disabled wake device={dev}");
+        }
+    }
+
+    public static List<string> RecordWakeDisabledJournal(string archivePath, IEnumerable<string> candidates)
+    {
+        var recorded = LoadStrictStringList(archivePath);
         bool dirty = false;
         foreach (string dev in candidates)
         {
@@ -342,33 +354,48 @@ internal static class Program
                 dirty = true;
             }
         }
-        // Write-ahead log BEFORE modifying system wake state (R07).
         if (dirty)
             PowerPolicyInfra.WriteTextAtomic(archivePath, JsonSerializer.Serialize(recorded));
+        return recorded;
+    }
 
-        foreach (string dev in candidates)
+    public static void ReconcileWakeRestoreJournal(string archivePath, Func<string, bool> restoreDevice)
+    {
+        if (!File.Exists(archivePath)) return;
+        var recorded = LoadStrictStringList(archivePath);
+        var failed = new List<string>();
+        foreach (string dev in recorded)
         {
-            RunPowerCfg($"/devicedisablewake {PowerPolicyInfra.QuoteCommandLineArg(dev)}");
-            logger.Info($"disabled wake device={dev}");
+            if (!restoreDevice(dev))
+                failed.Add(dev);
         }
+        if (failed.Count == 0) File.Delete(archivePath);
+        else PowerPolicyInfra.WriteTextAtomic(archivePath, JsonSerializer.Serialize(failed));
+    }
+
+    private static List<string> LoadStrictStringList(string path)
+    {
+        if (!File.Exists(path)) return [];
+        string text = PowerPolicyInfra.ReadTextBounded(path, 65536);
+        using var doc = JsonDocument.Parse(text);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("wake_journal_invalid");
+        return doc.RootElement.EnumerateArray()
+            .Where(x => x.ValueKind == JsonValueKind.String)
+            .Select(x => x.GetString()!)
+            .ToList();
     }
 
     private static void RestoreDisabledWakeDevices(string localRoot, PowerPolicyInfra.RollingLog logger)
     {
         string archivePath = Path.Combine(localRoot, "wake-disabled-devices.json");
         if (!File.Exists(archivePath)) return;
-
-        var recorded = LoadStringList(archivePath);
-        var failed = new List<string>();
-        foreach (string dev in recorded)
+        ReconcileWakeRestoreJournal(archivePath, dev =>
         {
             int rc = RunPowerCfgExitCode($"/deviceenablewake {PowerPolicyInfra.QuoteCommandLineArg(dev)}");
-            if (rc != 0) failed.Add(dev);
-            else logger.Info($"restored wake device={dev}");
-        }
-
-        if (failed.Count == 0) File.Delete(archivePath);
-        else PowerPolicyInfra.WriteTextAtomic(archivePath, JsonSerializer.Serialize(failed));
+            if (rc == 0) logger.Info($"restored wake device={dev}");
+            return rc == 0;
+        });
     }
 
     private static void WriteHeartbeat(string statusFile, string repoRoot, long creationFt, bool caffeine, bool enabled)
@@ -389,13 +416,6 @@ internal static class Program
             host = "PowerPolicyHost.exe"
         };
         PowerPolicyInfra.WriteTextAtomic(statusFile, JsonSerializer.Serialize(payload));
-    }
-
-    private static List<string> LoadStringList(string path)
-    {
-        if (!File.Exists(path)) return [];
-        try { return JsonSerializer.Deserialize<List<string>>(PowerPolicyInfra.ReadTextBounded(path, 65536)) ?? []; }
-        catch { return []; }
     }
 
     private static string RunPowerCfg(string arguments)

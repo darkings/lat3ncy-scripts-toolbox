@@ -13,7 +13,7 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-ENGINES = {'ocr': {'system', 'winrt', 'rapidocr'}, 'translate': {'tencent', 'aliyun', 'google_gtx', 'mymemory'},
+ENGINES = {'ocr': {'system', 'winrt', 'rapidocr', 'auto'}, 'translate': {'tencent', 'aliyun', 'google_gtx', 'mymemory'},
            'tts': {'auto', 'edge', 'winrt'}}
 TRANSLATE_ALIASES = {'google': 'google_gtx', 'gtx': 'google_gtx', 'ali': 'aliyun', 'alibaba': 'aliyun',
                      'alimt': 'aliyun', 'aliyun_mt': 'aliyun', 'tmt': 'tencent', 'qcloud': 'tencent',

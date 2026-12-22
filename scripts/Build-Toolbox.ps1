@@ -97,18 +97,41 @@ if ($DeployWinUi) {
     $stageDir = Join-Path $env:ProgramFiles 'Lat3ncyToolbox\PowerPolicy'
     if (Test-Path -LiteralPath (Join-Path $stageDir 'PowerPolicyHost.exe') -PathType Leaf) {
         if (-not (Test-PowerPolicyStagingSynced -BuildDir $powerOutDir -StageDir $stageDir)) {
-            Write-Host "[3d/4] PowerPolicyHost changed; syncing %ProgramFiles% (on-demand UAC)..." -ForegroundColor Yellow
-            $installScript = Join-Path $repoRoot 'scripts\Install-Toolbox.ps1'
-            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-            if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-                & $installScript -InstallElevatedPowerPolicy -SyncPowerPolicyOnly
-                if ($LASTEXITCODE -ne 0) { throw "Install-Toolbox.ps1 -SyncPowerPolicyOnly failed (exit $LASTEXITCODE)" }
-            } else {
-                $syncProc = Start-Process -FilePath $winPs -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
-                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $installScript + '"'),
-                    '-InstallElevatedPowerPolicy', '-SyncPowerPolicyOnly'
-                )
-                if ($syncProc.ExitCode -ne 0) { throw "Elevated PowerPolicyHost sync failed (exit $($syncProc.ExitCode))" }
+            $updaterTask = Get-ScheduledTask -TaskName 'Lat3ncyToolbox-PowerPolicy-Updater' -ErrorAction SilentlyContinue
+            $signCert = Get-ChildItem -Path 'Cert:\CurrentUser\My' -CodeSigningCert -ErrorAction SilentlyContinue |
+                Where-Object { $_.Subject -eq 'CN=Lat3ncyToolbox Local PowerPolicy Maintainer' -and $_.NotAfter -gt (Get-Date) } |
+                Sort-Object NotAfter -Descending |
+                Select-Object -First 1
+
+            $syncedViaUpdater = $false
+            if ($updaterTask -and $signCert) {
+                try {
+                    Set-AuthenticodeSignature -FilePath (Join-Path $powerOutDir 'PowerPolicyHost.exe') -Certificate $signCert -HashAlgorithm SHA256 | Out-Null
+                    Start-ScheduledTask -TaskName 'Lat3ncyToolbox-PowerPolicy-Updater' -ErrorAction Stop
+                    for ($i = 0; $i -lt 40; $i++) {
+                        Start-Sleep -Milliseconds 500
+                        if (Test-PowerPolicyStagingSynced -BuildDir $powerOutDir -StageDir $stageDir) {
+                            $syncedViaUpdater = $true
+                            break
+                        }
+                    }
+                } catch {}
+            }
+
+            if (-not $syncedViaUpdater) {
+                Write-Host "[3d/4] PowerPolicyHost changed; syncing %ProgramFiles% (on-demand UAC)..." -ForegroundColor Yellow
+                $installScript = Join-Path $repoRoot 'scripts\Install-Toolbox.ps1'
+                $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+                if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                    & $installScript -InstallElevatedPowerPolicy -SyncPowerPolicyOnly
+                    if ($LASTEXITCODE -ne 0) { throw "Install-Toolbox.ps1 -SyncPowerPolicyOnly failed (exit $LASTEXITCODE)" }
+                } else {
+                    $syncProc = Start-Process -FilePath $winPs -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
+                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $installScript + '"'),
+                        '-InstallElevatedPowerPolicy', '-SyncPowerPolicyOnly'
+                    )
+                    if ($syncProc.ExitCode -ne 0) { throw "Elevated PowerPolicyHost sync failed (exit $($syncProc.ExitCode))" }
+                }
             }
         }
     }

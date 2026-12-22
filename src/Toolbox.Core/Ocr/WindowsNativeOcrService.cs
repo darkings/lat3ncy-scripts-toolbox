@@ -20,8 +20,11 @@ public static class WindowsNativeOcrService
         return await RecognizeImageBytesAsync(bytes, preferredLanguageTag);
     }
 
-    public static async Task<string> RecognizeImageBytesAsync(byte[] imageBytes, string? preferredLanguageTag = null)
+    public static async Task<(string Text, int LineCount, long ElapsedMs)> RecognizeWithMetricsAsync(
+        byte[] imageBytes,
+        string? preferredLanguageTag = null)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         OcrEngine? engine = CreateEngine(preferredLanguageTag);
         if (engine == null)
             throw new InvalidOperationException("No Windows OCR language pack is installed.");
@@ -39,7 +42,15 @@ public static class WindowsNativeOcrService
         var decoder = await BitmapDecoder.CreateAsync(stream);
         using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
         OcrResult result = await engine.RecognizeAsync(bitmap);
-        return string.Join(Environment.NewLine, result.Lines.Select(l => l.Text)).Trim();
+        sw.Stop();
+        string text = string.Join(Environment.NewLine, result.Lines.Select(l => l.Text)).Trim();
+        return (text, result.Lines.Count, sw.ElapsedMilliseconds);
+    }
+
+    public static async Task<string> RecognizeImageBytesAsync(byte[] imageBytes, string? preferredLanguageTag = null)
+    {
+        var (text, _, _) = await RecognizeWithMetricsAsync(imageBytes, preferredLanguageTag);
+        return text;
     }
 
     public static OcrEngine? CreateEngine(string? preferredLanguageTag = null)

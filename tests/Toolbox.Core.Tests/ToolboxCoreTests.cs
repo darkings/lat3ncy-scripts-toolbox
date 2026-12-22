@@ -1253,6 +1253,38 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Empty(TranslationHistoryService.Search(favoritesOnly: true, storePath: store));
     }
 
+    [Fact]
+    public void PowerPolicyHost_WakeJournalWriteAheadPartialRestoreAndCorruptRefusal()
+    {
+        string journal = Path.Combine(_tempRoot, "wake-disabled-devices.json");
+        var recorded = Lat3ncyToolbox.PowerPolicyHost.Program.RecordWakeDisabledJournal(journal, ["DevA", "DevB", "deva"]);
+        Assert.Equal(2, recorded.Count);
+        Assert.True(File.Exists(journal));
+
+        // Partial restore keeps failed device and drops succeeded device.
+        Lat3ncyToolbox.PowerPolicyHost.Program.ReconcileWakeRestoreJournal(journal, dev => dev != "DevB");
+        Assert.True(File.Exists(journal));
+        string remaining = File.ReadAllText(journal);
+        Assert.DoesNotContain("DevA", remaining);
+        Assert.Contains("DevB", remaining);
+
+        // Full restore removes journal cleanly.
+        Lat3ncyToolbox.PowerPolicyHost.Program.ReconcileWakeRestoreJournal(journal, _ => true);
+        Assert.False(File.Exists(journal));
+
+        // Corrupt journal throws and is preserved (never silently overwritten).
+        File.WriteAllText(journal, "{corrupt");
+        Assert.ThrowsAny<Exception>(() => Lat3ncyToolbox.PowerPolicyHost.Program.RecordWakeDisabledJournal(journal, ["DevC"]));
+        Assert.Equal("{corrupt", File.ReadAllText(journal));
+    }
+
+    [Fact]
+    public void WindowsNativeOcrService_CreateEngineDoesNotThrow()
+    {
+        var ex = Record.Exception(() => Lat3ncyToolbox.Core.Ocr.WindowsNativeOcrService.CreateEngine("en-US"));
+        Assert.Null(ex);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

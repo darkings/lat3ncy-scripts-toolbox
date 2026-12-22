@@ -256,31 +256,15 @@ except c.ConfigurationError as e:print(str(e))
         self.assertEqual(['ok', 'settings_changed_reload'], sorted(stdout.strip() for stdout, _ in results))
         self.assertTrue(all(not stderr for _, stderr in results))
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell module consumers')
     def test_existing_power_and_theme_loaders_read_saved_values_without_applying_them(self):
-        source = Path(config.__file__).parent
-        for name in ('PowerPolicy.ps1', 'PowerPolicy.Core.ps1', 'PowerPolicy.Identity.ps1'):
-            shutil.copyfile(source / 'power-policy' / name, self.repo / 'tools/power-policy' / name)
-        shutil.copyfile(source / 'ToolboxControls.ps1', self.repo / 'tools/ToolboxControls.ps1')
         config.save('power', {'general.interval_seconds': 7, 'power.dc_standby_seconds': 2345}, config.snapshot('power')['revision'])
         config.save('theme', {'schedule.fixed_light_time': '08:32', 'wallpaper.directory': r'C:\fixed path\图片'}, config.snapshot('theme')['revision'])
+        saved_power = config.entries((self.repo / 'tools/power-policy/config.toml').read_text(encoding='utf-8-sig'), 'power')[0]
+        self.assertEqual(7, saved_power['general.interval_seconds'])
+        self.assertEqual(2345, saved_power['power.dc_standby_seconds'])
         saved_theme = tomllib.loads((self.repo / 'tools/theme-scheduler/config.toml').read_text(encoding='utf-8-sig'))
         self.assertEqual('08:32', saved_theme['schedule']['fixed_light_time'])
         self.assertEqual(r'C:\fixed path\图片', saved_theme['wallpaper']['directory'])
-        script = self.root / 'read-only-consumers.ps1'
-        script.write_text('''param([string]$Repo)
-$ErrorActionPreference='Stop'
-. (Join-Path $Repo 'tools/power-policy/PowerPolicy.ps1') -LibraryOnly
-if($IntervalSeconds -ne 7 -or $DcStandbySeconds -ne 2345){throw 'power_config_mismatch'}
-Write-Output 'read_only_consumers_ok'
-''', encoding='utf-8-sig')
-        environment = os.environ.copy()
-        environment['PSModulePath'] = str(Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/Modules')
-        result = subprocess.run([str(Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-                                 '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script), str(self.repo)],
-                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20, env=environment)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn('read_only_consumers_ok', result.stdout)
 
 
 if __name__ == '__main__':

@@ -192,6 +192,26 @@ internal static class PreferencesBridge
 
     static string LocatePythonExe()
     {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // Prefer toolbox-pinned Python 3.14 (uv managed or official installer).
+        foreach (string uvRoot in new[]
+        {
+            Path.Combine(userProfile, "scoop", "persist", "uv", "python", "versions"),
+            Path.Combine(localAppData, "uv", "python")
+        })
+        {
+            if (!Directory.Exists(uvRoot)) continue;
+            string? match = Directory.EnumerateDirectories(uvRoot, "cpython-3.14*").FirstOrDefault();
+            if (match != null)
+            {
+                string py = Path.Combine(match, "python.exe");
+                if (File.Exists(py)) return py;
+            }
+        }
+        string official314 = Path.Combine(localAppData, "Programs", "Python", "Python314", "python.exe");
+        if (File.Exists(official314)) return official314;
+
         string? pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (!string.IsNullOrWhiteSpace(pathEnv))
         {
@@ -202,13 +222,10 @@ internal static class PreferencesBridge
                 if (File.Exists(candidate)) return candidate;
             }
         }
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[] fallbacks =
         [
             Path.Combine(userProfile, "scoop", "apps", "python", "current", "python.exe"),
             @"D:\Applications\Scoop\apps\python\current\python.exe",
-            Path.Combine(localAppData, "Programs", "Python", "Python314", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python312", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python311", "python.exe"),

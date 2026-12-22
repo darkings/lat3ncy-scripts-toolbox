@@ -65,6 +65,28 @@ function Write-AmbientHost {
 }
 
 function Get-AmbientPythonwExe {
+    # 优先工具箱统一的 Python 3.14（OCR .venv314 base / uv cpython-3.14）。
+    $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    $venvCfg = Join-Path $repoRoot 'tools\raycast-scripts\ocr\.venv314\pyvenv.cfg'
+    if (Test-Path -LiteralPath $venvCfg -PathType Leaf) {
+        $cfgText = [System.IO.File]::ReadAllText($venvCfg, [System.Text.Encoding]::UTF8)
+        if ($cfgText -match '(?m)^version(?:_info)?\s*=\s*3\.14(?:\.\d+)?\s*$' -and $cfgText -match '(?m)^home\s*=\s*(.+?)\s*$') {
+            $cand = Join-Path $Matches[1].Trim() 'pythonw.exe'
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+        }
+    }
+    foreach ($uvRoot in @(
+        (Join-Path $env:LOCALAPPDATA 'uv\python'),
+        (Join-Path $env:USERPROFILE 'scoop\persist\uv\python\versions')
+    )) {
+        if ($uvRoot -and (Test-Path -LiteralPath $uvRoot -PathType Container)) {
+            $dir = Get-ChildItem -LiteralPath $uvRoot -Directory -Filter 'cpython-3.14*' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dir) {
+                $cand = Join-Path $dir.FullName 'pythonw.exe'
+                if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+            }
+        }
+    }
     # 计划任务的 PATH 可能没有 Scoop shim，必须解析成绝对路径。
     # 用 pythonw：无控制台窗口；-u 让 print 立刻进日志。
     $wcmd = Get-Command pythonw.exe -CommandType Application -ErrorAction SilentlyContinue |

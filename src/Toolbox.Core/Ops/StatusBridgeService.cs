@@ -233,9 +233,9 @@ public static partial class StatusBridgeService
             string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrEmpty(localData))
             {
-                string hash = RepoLocator.ComputeRepoHashHex(modDir, 16);
-                candidates.Add(Path.Combine(localData, "lat3ncy-toolbox", "tts-env", hash, "Lib", "site-packages"));
-                string profilesRoot = Path.Combine(localData, "lat3ncy-toolbox", "tts-env");
+                string hash = RepoLocator.ComputeFnv1a32(modDir).ToString("x8", CultureInfo.InvariantCulture);
+                candidates.Add(Path.Combine(localData, "lat3ncy-toolbox", "tts-runtimes", hash, "Lib", "site-packages"));
+                string profilesRoot = Path.Combine(localData, "lat3ncy-toolbox", "tts-runtimes");
                 if (Directory.Exists(profilesRoot))
                 {
                     foreach (string sub in Directory.EnumerateDirectories(profilesRoot))

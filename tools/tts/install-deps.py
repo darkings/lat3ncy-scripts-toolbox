@@ -12,13 +12,15 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import venv
-from tts_runtime import claim_profile, owns_profile, profile_directory, publish_ready
+from tts_runtime import claim_profile, owner_name, owns_profile, profile_directory, publish_ready
 
 ROOT = Path(__file__).resolve().parent
 LOCK = ROOT / 'requirements.lock'
+TARGET_PYTHON = '3.14'
 DEFAULT_LOCATION = 'profile' if sys.platform == 'win32' else 'repo'
 
 
@@ -45,21 +47,49 @@ result={}
 for name in json.loads(sys.argv[1]):
  try: result[name]=m.version(name)
  except m.PackageNotFoundError: result[name]=None
-print(json.dumps(result))
+print(json.dumps({'version': f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}', 'packages': result}))
 '''
     run = subprocess.run([str(python), '-c', query, json.dumps(list(expected))], capture_output=True, text=True, timeout=20)
     if run.returncode:
         raise RuntimeError(f'TTS interpreter check failed: exit {run.returncode}')
-    actual = json.loads(run.stdout)
+    payload = json.loads(run.stdout)
+    actual = payload['packages'] if isinstance(payload, dict) and 'packages' in payload else payload
+    py_ver = payload.get('version') if isinstance(payload, dict) else None
     mismatches = {name: {'expected': version, 'actual': actual.get(name)}
                   for name, version in expected.items() if actual.get(name) != version}
-    return {'status': 'ready' if not mismatches else 'outdated', 'python': str(python), 'mismatches': mismatches}
+    result = {'status': 'ready' if not mismatches else 'outdated', 'python': str(python), 'mismatches': mismatches}
+    if py_ver:
+        result['python_version'] = py_ver
+    return result
+
+
+def _clear_venv_keep_owner(directory: Path) -> None:
+    for name in ('Scripts', 'Lib', 'Include', 'bin', 'lib', 'include'):
+        target = directory / name
+        if target.exists():
+            shutil.rmtree(target)
+    for name in ('pyvenv.cfg', '.ready.txt'):
+        (directory / name).unlink(missing_ok=True)
+
+
+def _create_venv(directory: Path, target_python: str, clear: bool = False) -> None:
+    uv = shutil.which('uv')
+    if uv:
+        cmd = [uv, 'venv', '--python', target_python, '--seed']
+        if clear:
+            cmd.extend(['--clear', '--force'])
+        cmd.append(str(directory))
+        subprocess.run(cmd, check=True, timeout=180)
+        return
+    venv.EnvBuilder(with_pip=True).create(directory)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--location', choices=['profile', 'repo'], default=DEFAULT_LOCATION)
+    parser.add_argument('--python', default=TARGET_PYTHON, help='Target Python version for uv venv creation')
+    parser.add_argument('--recreate', action='store_true', help='Recreate owned venv onto target Python version')
     args = parser.parse_args()
     try:
         directory = environment_directory(args.location)
@@ -69,19 +99,23 @@ def main() -> int:
         if args.location == 'profile' and not args.check:
             claim_profile(directory, ROOT)
             (directory/'.ready.txt').unlink(missing_ok=True)
+        if args.recreate and not args.check:
+            _clear_venv_keep_owner(directory)
         status = check_environment(runtime)
         if args.check:
             if args.location == 'profile' and not owns_profile(directory, ROOT, ready=True):
                 status['status'] = 'unready'
             print(json.dumps(status))
             return 0 if status['status'] == 'ready' else 1
-        if status['status'] == 'ready':
+        if status['status'] == 'ready' and not args.recreate:
             if args.location == 'profile':
                 publish_ready(directory, ROOT)
             print(json.dumps(status))
             return 0
         if not runtime.is_file():
-            venv.EnvBuilder(with_pip=True).create(directory)
+            _create_venv(directory, args.python, clear=(args.location == 'profile' or args.recreate))
+            if args.location == 'profile' and not owns_profile(directory, ROOT):
+                (directory / '.owner.txt').write_text(owner_name(ROOT), encoding='utf-8')
         has_pip = subprocess.run([str(runtime), '-m', 'pip', '--version'], capture_output=True, timeout=20)
         if has_pip.returncode:
             subprocess.run([str(runtime), '-m', 'ensurepip', '--upgrade'], check=True, timeout=120)

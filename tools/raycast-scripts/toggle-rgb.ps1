@@ -38,6 +38,27 @@ function Test-AmbientRunning {
 }
 
 function Get-ToolboxPythonExe {
+  # 优先工具箱统一的 Python 3.14（OCR .venv314 base / uv cpython-3.14 / Python314）。
+  $venvCfg = Join-Path $repositoryRoot 'tools\raycast-scripts\ocr\.venv314\pyvenv.cfg'
+  if (Test-Path -LiteralPath $venvCfg -PathType Leaf) {
+    $cfgText = [System.IO.File]::ReadAllText($venvCfg, [System.Text.Encoding]::UTF8)
+    if ($cfgText -match '(?m)^version(?:_info)?\s*=\s*3\.14(?:\.\d+)?\s*$' -and $cfgText -match '(?m)^home\s*=\s*(.+?)\s*$') {
+      $cand = Join-Path $Matches[1].Trim() 'python.exe'
+      if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+  }
+  foreach ($uvRoot in @(
+    (Join-Path $env:LOCALAPPDATA 'uv\python'),
+    (Join-Path $env:USERPROFILE 'scoop\persist\uv\python\versions')
+  )) {
+    if ($uvRoot -and (Test-Path -LiteralPath $uvRoot -PathType Container)) {
+      $dir = Get-ChildItem -LiteralPath $uvRoot -Directory -Filter 'cpython-3.14*' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($dir) {
+        $cand = Join-Path $dir.FullName 'python.exe'
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+      }
+    }
+  }
   # --lights-off 要等退出码，用 python.exe 而不是 pythonw。
   $cmd = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
     Select-Object -First 1

@@ -131,6 +131,14 @@ class LocalSynthesisTests(unittest.TestCase):
             self.assertEqual(1, sapi.await_count)
             self.assertEqual(0, edge.await_count)
 
+    def test_parse_sherpa_speed_normalizes_and_clamps(self):
+        self.assertAlmostEqual(1.0, tts.parse_sherpa_speed('+0%'))
+        self.assertAlmostEqual(1.25, tts.parse_sherpa_speed('+25%'))
+        self.assertAlmostEqual(0.8, tts.parse_sherpa_speed('-20%'))
+        self.assertAlmostEqual(2.0, tts.parse_sherpa_speed('+300%'))
+        self.assertAlmostEqual(0.5, tts.parse_sherpa_speed('-90%'))
+        self.assertAlmostEqual(1.0, tts.parse_sherpa_speed('invalid'))
+
 
 if __name__ == '__main__':
     unittest.main()

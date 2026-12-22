@@ -14,6 +14,7 @@
 #               框选识别复制全部由系统完成，本脚本不弹通知
 #   "winrt"    零依赖 Windows.Media.Ocr（通过 out\toolbox-cli.exe ocr-winrt），
 #               无需 Python venv 或 ONNX 模型
+#   "auto"     分级流水线（WinRT 优先 <100ms，无结果或失败时自动回退 RapidOCR）
 #   "rapidocr" （默认）先打开截图框，再 pythonw + RapidOCR（--no-screenshot），
 #               识别后弹系统 Toast。框选不再被 ONNX 冷启动挡住。
 
@@ -253,9 +254,9 @@ if ($mode -eq 'rapidocr')
 
   Write-OcrDebug 'ps1 exit'
   exit 0
-} elseif ($mode -eq 'winrt')
+} elseif ($mode -in @('winrt', 'auto'))
 {
-  # ================= WinRT 原生 OCR 分支（零 Python / ONNX 依赖） =================
+  # ================= WinRT 原生 / 分级 OCR 分支 =================
   $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
   $cliExe = Join-Path $repoRoot 'out\toolbox-cli.exe'
   if (-not (Test-Path -LiteralPath $cliExe -PathType Leaf))
@@ -292,6 +293,29 @@ public static class WinRtOcrClipSeq {
       }
     }
     if (-not $saved) { exit 0 }
+
+    if ($mode -eq 'auto')
+    {
+      $rawJson = (& $cliExe ocr-tiered --repo $repoRoot --image $tmpPng --fallback-rapidocr | Out-String).Trim()
+      $parsed = $null
+      try { if ($rawJson) { $parsed = $rawJson | ConvertFrom-Json } } catch { $parsed = $null }
+      if (-not $parsed)
+      {
+        Show-ToolboxFailureToast -Title '× OCR 失败' -Message '分级 OCR 返回异常' | Out-Null
+        exit 0
+      }
+      $text = if ($parsed.text) { [string]$parsed.text } else { '' }
+      if (-not $parsed.ok -or -not $text.Trim())
+      {
+        Show-ToolboxFailureToast -Title 'OCR 未识别到文字' -Message '截图区域内没有可识别的文本' | Out-Null
+        exit 0
+      }
+      Set-Clipboard -Value $text
+      $preview = if ($text.Length -gt 60) { $text.Substring(0, 60) + '…' } else { $text }
+      $tag = if ($parsed.engine) { " ($($parsed.engine))" } else { '' }
+      Show-ToolboxSuccessToast -Title ("✓ 已复制识别结果$tag") -Message $preview | Out-Null
+      exit 0
+    }
 
     $text = (& $cliExe ocr-winrt --image $tmpPng | Out-String).Trim()
     if ($LASTEXITCODE -ne 0)

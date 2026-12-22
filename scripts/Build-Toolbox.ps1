@@ -49,14 +49,46 @@ foreach ($proj in @(
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $proj" }
 }
 
+function Get-PowerPolicySourceStamp {
+    param([string]$RepoRoot)
+    $ppDir = Join-Path $RepoRoot 'src\PowerPolicyHost'
+    $files = @(Get-ChildItem -LiteralPath $ppDir -File | Where-Object { $_.Extension -in @('.cs', '.csproj', '.manifest') })
+    $props = Join-Path $RepoRoot 'Directory.Build.props'
+    if (Test-Path -LiteralPath $props -PathType Leaf) { $files += (Get-Item -LiteralPath $props) }
+    $sorted = $files | Sort-Object { $_.FullName.ToLowerInvariant() }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($f in $sorted) {
+            $rel = $f.FullName.Substring($RepoRoot.Length).TrimStart('\', '/').ToLowerInvariant()
+            $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [void]$sb.AppendLine("$rel|$h")
+        }
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
+        return ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 foreach ($stale in @('Toolbox.Core.dll', 'Toolbox.Core.pdb')) {
     $stalePath = Join-Path $powerOutDir $stale
     if (Test-Path -LiteralPath $stalePath -PathType Leaf) {
         Remove-Item -LiteralPath $stalePath -Force -ErrorAction SilentlyContinue
     }
 }
-& $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained -nr:false -p:UseSharedCompilation=false
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for PowerPolicyHost" }
+$ppStampFile = Join-Path $powerOutDir '.source-stamp'
+$ppCurrentStamp = Get-PowerPolicySourceStamp -RepoRoot $repoRoot
+$ppSavedStamp = if (Test-Path -LiteralPath $ppStampFile -PathType Leaf) { (Get-Content -LiteralPath $ppStampFile -Raw).Trim().ToLowerInvariant() } else { '' }
+$ppExeExists = Test-Path -LiteralPath (Join-Path $powerOutDir 'PowerPolicyHost.exe') -PathType Leaf
+$ppHasStaleCore = Test-Path -LiteralPath (Join-Path $powerOutDir 'Toolbox.Core.dll') -PathType Leaf
+if ($ppExeExists -and -not $ppHasStaleCore -and $ppSavedStamp -eq $ppCurrentStamp) {
+    # Skip republish when PowerPolicyHost sources are unchanged so staged hashes stay byte-identical.
+} else {
+    & $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained -nr:false -p:UseSharedCompilation=false
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for PowerPolicyHost" }
+    [System.IO.File]::WriteAllText($ppStampFile, $ppCurrentStamp, [System.Text.UTF8Encoding]::new($false))
+}
 
 function Test-PowerPolicyStagingSynced {
     param([string]$BuildDir, [string]$StageDir)

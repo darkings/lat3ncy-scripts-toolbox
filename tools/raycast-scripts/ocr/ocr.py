@@ -712,6 +712,12 @@ def main() -> int:
     inject_screenshot = "--no-screenshot" not in args
     daemon_run = "--daemon-run" in args
     serve_only = "--serve" in args
+    stdout_mode = "--stdout" in args
+    image_path = None
+    if "--image" in args:
+        position = args.index("--image")
+        if position + 1 < len(args):
+            image_path = args[position + 1]
     result_file = None
     if "--result-file" in args:
         position = args.index("--result-file")
@@ -720,7 +726,7 @@ def main() -> int:
     notify_on_done, notify_failure = _parse_notify_flags(args, result_file)
 
     # Raycast detached 流程：仅当完全静默（不弹成功也不弹失败）时关闭默认 notify。
-    _SILENT_MODE = result_file is not None and not notify_on_done and not notify_failure
+    _SILENT_MODE = stdout_mode or (result_file is not None and not notify_on_done and not notify_failure)
 
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
     from toolbox_controls import module_enabled
@@ -733,6 +739,27 @@ def main() -> int:
         return 0
 
     try:
+        if image_path is not None:
+            if not os.path.isfile(image_path):
+                raise FileNotFoundError(f"图片不存在：{image_path}")
+            engine = load_engine()
+            with Image.open(image_path) as img:
+                text = extract_text(engine, img.convert("RGB"))
+            if stdout_mode:
+                if hasattr(sys.stdout, "reconfigure"):
+                    sys.stdout.reconfigure(encoding="utf-8")
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                return 0
+            if result_file is not None:
+                if text:
+                    copy_to_clipboard(text)
+                write_result(result_file, text)
+                return 0
+            if text:
+                copy_to_clipboard(text)
+            return 0
+
         if serve_only:
             return serve_daemon(load_engine())
 

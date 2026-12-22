@@ -84,12 +84,24 @@ def _create_venv(directory: Path, target_python: str, clear: bool = False) -> No
     venv.EnvBuilder(with_pip=True).create(directory)
 
 
+def _install_sherpa_extra(runtime: Path) -> None:
+    req = ROOT / 'requirements-sherpa.in'
+    if not req.is_file():
+        raise FileNotFoundError(str(req))
+    uv = shutil.which('uv')
+    if uv:
+        subprocess.run([uv, 'pip', 'install', '--python', str(runtime), '-r', str(req)], check=True, timeout=300)
+        return
+    subprocess.run([str(runtime), '-m', 'pip', 'install', '-r', str(req)], check=True, timeout=300)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--location', choices=['profile', 'repo'], default=DEFAULT_LOCATION)
     parser.add_argument('--python', default=TARGET_PYTHON, help='Target Python version for uv venv creation')
     parser.add_argument('--recreate', action='store_true', help='Recreate owned venv onto target Python version')
+    parser.add_argument('--with-sherpa', action='store_true', help='Also install optional sherpa-onnx from requirements-sherpa.in')
     args = parser.parse_args()
     try:
         directory = environment_directory(args.location)
@@ -108,6 +120,8 @@ def main() -> int:
             print(json.dumps(status))
             return 0 if status['status'] == 'ready' else 1
         if status['status'] == 'ready' and not args.recreate:
+            if args.with_sherpa:
+                _install_sherpa_extra(runtime)
             if args.location == 'profile':
                 publish_ready(directory, ROOT)
             print(json.dumps(status))
@@ -120,6 +134,8 @@ def main() -> int:
         if has_pip.returncode:
             subprocess.run([str(runtime), '-m', 'ensurepip', '--upgrade'], check=True, timeout=120)
         subprocess.run([str(runtime), '-m', 'pip', 'install', '--require-hashes', '-r', str(LOCK)], check=True, timeout=300)
+        if args.with_sherpa:
+            _install_sherpa_extra(runtime)
         status = check_environment(runtime)
         if status['status'] == 'ready' and args.location == 'profile':
             publish_ready(directory, ROOT)

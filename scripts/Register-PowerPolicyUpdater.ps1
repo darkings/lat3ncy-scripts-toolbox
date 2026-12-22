@@ -94,5 +94,22 @@ $principalTask = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceA
 $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName 'Lat3ncyToolbox-PowerPolicy-Updater' -Action $action -Principal $principalTask -Settings $settings -Description 'Verified self-signed zero-UAC PowerPolicyHost updater' -Force | Out-Null
 
-Write-Host "[OK] Registered Lat3ncyToolbox-PowerPolicy-Updater (thumbprint=$($cert.Thumbprint))" -ForegroundColor Green
+# Allow current interactive user to trigger the verified updater task without UAC (Read+Execute only).
+$userSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+$scheduler = New-Object -ComObject 'Schedule.Service'
+$scheduler.Connect()
+$taskObj = $scheduler.GetFolder('\').GetTask('Lat3ncyToolbox-PowerPolicy-Updater')
+$sddl = $taskObj.GetSecurityDescriptor(4) # DACL_SECURITY_INFORMATION
+$userAce = "(A;;GRGX;;;$userSid)"
+if ($sddl -notlike "*$userAce*") {
+    $saclSplit = $sddl.IndexOf('S:')
+    if ($saclSplit -ge 0) {
+        $newSddl = $sddl.Substring(0, $saclSplit) + $userAce + $sddl.Substring($saclSplit)
+    } else {
+        $newSddl = $sddl + $userAce
+    }
+    $taskObj.SetSecurityDescriptor($newSddl, 0)
+}
+
+Write-Host "[OK] Registered Lat3ncyToolbox-PowerPolicy-Updater (thumbprint=$($cert.Thumbprint), user-rx=$userSid)" -ForegroundColor Green
 Write-Host "Note: Future Build-Toolbox.ps1 -DeployWinUi runs will sign PowerPolicyHost.exe and trigger this updater with 0 UAC." -ForegroundColor Cyan

@@ -725,7 +725,7 @@ async def synthesize_one_segment(
                 resolved_path = sherpa_path
                 sherpa_ok = True
             else:
-                sherpa_ok = await synthesize_sherpa_segment(seg_text, lang, sherpa_path, log_text=log_text)
+                sherpa_ok = await synthesize_sherpa_segment(seg_text, lang, sherpa_path, rate=rate, log_text=log_text)
                 if sherpa_ok:
                     resolved_path = sherpa_path
             if sherpa_ok:
@@ -838,11 +838,25 @@ async def synthesize_one_segment(
         ready_events[idx].set()
 
 
+def parse_sherpa_speed(rate: str) -> float:
+    """将百分比语速（如 '+25%', '-20%'）转换为 sherpa-onnx speed 倍率，夹紧到 [0.5, 2.0]。"""
+    try:
+        raw = str(rate or "").strip()
+        if raw.endswith("%"):
+            pct = float(raw[:-1])
+        else:
+            pct = float(raw)
+        return max(0.5, min(2.0, 1.0 + pct / 100.0))
+    except (ValueError, TypeError):
+        return 1.0
+
+
 async def synthesize_sherpa_segment(
     seg_text: str,
     lang: str,
     cache_path: str,
     *,
+    rate: str = "+0%",
     log_text: bool = False,
 ) -> bool:
     """使用离线神经语音 sherpa-onnx（Kokoro-82M 多语种或 Piper）合成 WAV。未安装模型时静默返回 False 回退。"""
@@ -887,7 +901,7 @@ async def synthesize_sherpa_segment(
         )
         tts = sherpa_onnx.OfflineTts(tts_cfg)
         sid = 45 if lang == "zh" else 0  # Kokoro-multi-lang default Mandarin / US English speaker
-        audio = await asyncio.to_thread(tts.generate, seg_text, sid=sid, speed=1.0)
+        audio = await asyncio.to_thread(tts.generate, seg_text, sid=sid, speed=parse_sherpa_speed(rate))
         if not audio.samples:
             return False
         pcm = bytearray()

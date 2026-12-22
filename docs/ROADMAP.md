@@ -34,7 +34,9 @@
 - **Raycast RDP 复用原生解析**：`connect-rdp.ps1` 已切换至 `toolbox-cli rdp resolve`，移除手写正则 TOML 解析器。
 - **AI 与视觉增强**：新增内置词典预设、可选术语表（`glossary.toml`）、WinUI `[ai_prompts]` 可视化编辑卡片，以及截图「AI 解读」多模态流式入口（`ai-vision`）。
 - **情景引擎 2.0 与历史导出**：新增外接显示器/电池硬件触发、自定义情景 CRUD 与差异预览；翻译历史支持关键词搜索、收藏防淘汰、批量导出 Markdown / Anki CSV（UTF-8 BOM + RFC 4180）。
-- **自签证书零 UAC 更新器**：新增 `scripts/Register-PowerPolicyUpdater.ps1`，配置后 `Build-Toolbox.ps1` 可对 `PowerPolicyHost.exe` 签名并触发系统维护任务完成免 UAC 同步。
+- **自签证书零 UAC 更新器**：新增 `scripts/Register-PowerPolicyUpdater.ps1`（含交互用户 RX 任务 ACL 授权），配置后 `Build-Toolbox.ps1` 可对 `PowerPolicyHost.exe` 签名并触发系统维护任务完成免 UAC 同步；同时启用 `<Deterministic>true</Deterministic>` 并在 `Build-Toolbox.ps1` 加入 `src/PowerPolicyHost` 源码哈希门控，无电源代码改动时跳过重发布（真正日常 0 UAC）。
+- **Python 3.14 统一与可选引擎适配**：工具箱 `.python-version`、OCR `.venv314`、TTS 运行时 profile、AHK/RGB/WinUI 解析器均已收敛到 Python `3.14.10`；已验证 `cp314` 可解析 `sherpa-onnx==2.0.4`、`rapidocr==3.10.1`、`windows-capture==2.0.1`（按需独立 venv 启用）；`tts_player.py` 支持 `parse_sherpa_speed(rate)`，`install-deps.py` 支持 `--with-sherpa`；分级 OCR 已全链路打通（`ocr.py --image --stdout` + `ocr_host.py` + `toolbox-cli ocr-tiered` + `screenshot-ocr.ps1` `"auto"` 分支）。
+- **CI 与发布自动化**：`.github/workflows/offline-windows.yml` 已对齐 Python `3.14` 并补充 `status`/`scene`/`rdp` 冒烟；新增 `scripts/New-ReleaseNotes.ps1` 自动按约定式提交生成 Release Notes。
 
 ## 候选功能
 

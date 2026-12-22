@@ -399,9 +399,43 @@ internal static class Program
             // Fall through to RapidOCR
         }
 
-        string ocrScript = Path.Combine(repo, "tools", "raycast-scripts", "ocr", "ocr.py");
-        string venvPy = Path.Combine(repo, "tools", "raycast-scripts", "ocr", ".venv314", "Scripts", "python.exe");
+        string ocrDir = Path.Combine(repo, "tools", "raycast-scripts", "ocr");
+        string ocrScript = Path.Combine(ocrDir, "ocr.py");
+        string ocrHost = Path.Combine(ocrDir, "ocr_host.py");
+        string pyvenvCfg = Path.Combine(ocrDir, ".venv314", "pyvenv.cfg");
+        string venvPy = Path.Combine(ocrDir, ".venv314", "Scripts", "python.exe");
         string pythonExe = File.Exists(venvPy) ? venvPy : "python.exe";
+        string launchArgs = $"\"{ocrScript}\" --image \"{file}\" --stdout";
+
+        // Prefer the matching Python 3.14 base host (-I -S ocr_host.py) when declared in pyvenv.cfg.
+        if (File.Exists(ocrHost) && File.Exists(pyvenvCfg))
+        {
+            string? homeDir = null;
+            bool is314 = false;
+            foreach (string rawLine in File.ReadLines(pyvenvCfg))
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("home", StringComparison.OrdinalIgnoreCase) && line.Contains('='))
+                    homeDir = line[(line.IndexOf('=') + 1)..].Trim();
+                else if ((line.StartsWith("version_info", StringComparison.OrdinalIgnoreCase) || line.StartsWith("version", StringComparison.OrdinalIgnoreCase))
+                    && line.Contains('='))
+                {
+                    string v = line[(line.IndexOf('=') + 1)..].Trim();
+                    if (v.StartsWith("3.14", StringComparison.Ordinal))
+                        is314 = true;
+                }
+            }
+            if (is314 && !string.IsNullOrEmpty(homeDir))
+            {
+                string basePy = Path.Combine(homeDir, "python.exe");
+                if (File.Exists(basePy))
+                {
+                    pythonExe = basePy;
+                    launchArgs = $"-I -S \"{ocrHost}\" --image \"{file}\" --stdout";
+                }
+            }
+        }
+
         if (!File.Exists(ocrScript))
         {
             Console.WriteLine(JsonSerializer.Serialize(new { ok = false, engine = "rapidocr", error = "ocr_script_missing" }));
@@ -412,7 +446,7 @@ internal static class Program
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = pythonExe,
-            Arguments = $"\"{ocrScript}\" --image \"{file}\" --stdout",
+            Arguments = launchArgs,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,

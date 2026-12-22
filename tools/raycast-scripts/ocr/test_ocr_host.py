@@ -82,5 +82,37 @@ if($null -ne (Get-OcrLaunchSpec $ModuleDir)){throw 'global fallback failed'}
                 capture_output=True, timeout=15, env=environment)
             self.assertEqual(0, run.returncode, run.stderr.decode('utf-8', 'replace'))
 
+    def test_ocr_image_stdout_mode_uses_extract_text_without_clipboard(self):
+        from contextlib import nullcontext
+        fake_img = types.SimpleNamespace(convert=lambda mode: 'RGB_IMG')
+        fake_pil = types.ModuleType('PIL')
+        fake_image = types.ModuleType('PIL.Image')
+        fake_image.Image = object
+        fake_image.open = lambda path: nullcontext(fake_img)
+        fake_grab = types.ModuleType('PIL.ImageGrab')
+        fake_pil.Image = fake_image
+        fake_pil.ImageGrab = fake_grab
+        with tempfile.TemporaryDirectory() as root, \
+             patch.dict(sys.modules, {'PIL': fake_pil, 'PIL.Image': fake_image, 'PIL.ImageGrab': fake_grab}):
+            img_file = Path(root) / 'sample.png'
+            img_file.write_bytes(b'PNG')
+            ocr_spec = importlib.util.spec_from_file_location('ocr_stdout_mod', Path(__file__).with_name('ocr.py'))
+            ocr_mod = importlib.util.module_from_spec(ocr_spec)
+            ocr_spec.loader.exec_module(ocr_mod)
+            out = io.StringIO()
+            with patch.object(ocr_mod, 'load_engine', return_value='ENGINE'), \
+                 patch.object(ocr_mod, 'extract_text', return_value='HELLO_TIERED') as extract, \
+                 patch.object(ocr_mod, 'copy_to_clipboard') as copy_cb, \
+                 patch.object(ocr_mod, 'send_win_shift_s') as clip_key, \
+                 patch.object(ocr_mod.sys, 'argv', ['ocr.py', '--image', str(img_file), '--stdout']), \
+                 patch.object(ocr_mod.sys, 'stdout', out), \
+                 patch.dict(sys.modules, {'toolbox_controls': types.SimpleNamespace(module_enabled=lambda name: True)}):
+                rc = ocr_mod.main()
+            self.assertEqual(0, rc)
+            self.assertEqual('HELLO_TIERED', out.getvalue())
+            extract.assert_called_once_with('ENGINE', 'RGB_IMG')
+            copy_cb.assert_not_called()
+            clip_key.assert_not_called()
+
 
 if __name__ == '__main__': unittest.main()

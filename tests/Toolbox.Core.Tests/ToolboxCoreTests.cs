@@ -1627,7 +1627,11 @@ public sealed class ToolboxCoreTests : IDisposable
                 Content = new StringContent("[[[\"你好\",\"hello\",null,null,10]],null,\"en\"]", Encoding.UTF8, "application/json")
             });
         using var http = new HttpClient(handler);
-        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: Path.Combine(_tempRoot, "empty-trace.dpapi"));
+        var engine = new TranslationEngine(
+            repo,
+            httpClient: http,
+            vaultPathOverride: Path.Combine(_tempRoot, "empty-trace.dpapi"),
+            cachePathOverride: Path.Combine(_tempRoot, "trace-cache.json"));
 
         string tracePath = Path.Combine(_tempRoot, "route.trace");
         string progressPath = Path.Combine(_tempRoot, "output.txt");
@@ -1649,6 +1653,20 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Matches(@"route_google_gtx=1,0,0,0,\d+,none", trace);
         Assert.DoesNotContain("secret hello text", trace);
         Assert.DoesNotContain("你好", trace);
+
+        // Repeat call hits isolated cache and records cached=1 cleanly.
+        string tracePath2 = Path.Combine(_tempRoot, "route-cached.trace");
+        var cachedOutcome = await engine.TranslateWithProgressAsync(
+            "secret hello text",
+            "en",
+            "zh",
+            progressOutputFile: progressPath,
+            requestId: "req_trace_cached",
+            traceFilePath: tracePath2);
+        Assert.True(cachedOutcome.Ok);
+        Assert.True(cachedOutcome.Cached);
+        string trace2 = File.ReadAllText(tracePath2, Encoding.UTF8);
+        Assert.Contains("route_google_gtx=0,0,1,0,0,none", trace2);
 
         // Colliding traceFilePath == progressOutputFile must not overwrite progressOutputFile.
         File.WriteAllText(progressPath, "KEEP_ME");

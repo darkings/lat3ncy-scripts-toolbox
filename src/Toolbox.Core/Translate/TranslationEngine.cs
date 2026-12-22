@@ -185,6 +185,7 @@ public sealed partial class TranslationEngine
     private readonly HttpClient _http;
     private readonly string? _vaultPathOverride;
     private readonly string? _cooldownPathOverride;
+    private readonly string? _cachePathOverride;
     private readonly bool _allowEnvFallback;
 
     public TranslationEngine(
@@ -193,13 +194,18 @@ public sealed partial class TranslationEngine
         RollingLogger? logger = null,
         string? vaultPathOverride = null,
         string? cooldownPathOverride = null,
-        bool? allowEnvFallback = null)
+        bool? allowEnvFallback = null,
+        string? cachePathOverride = null)
     {
         _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
         _http = httpClient ?? SharedHttp;
         _logger = logger ?? new RollingLogger(Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate.log"));
         _vaultPathOverride = vaultPathOverride;
         _cooldownPathOverride = cooldownPathOverride;
+        _cachePathOverride = cachePathOverride
+            ?? (vaultPathOverride != null
+                ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(vaultPathOverride)) ?? RepoLocator.GetLocalAppDataRoot(), "translate-cache-test.json")
+                : null);
         _allowEnvFallback = allowEnvFallback ?? (vaultPathOverride == null);
     }
 
@@ -1481,7 +1487,7 @@ public sealed partial class TranslationEngine
         AtomicFile.WriteTextAtomic(CooldownPath, JsonSerializer.Serialize(dict));
     }
 
-    private string CachePath => Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate-cache-v2.json");
+    private string CachePath => _cachePathOverride ?? Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate-cache-v2.json");
 
     private bool TryReadCache(string engine, string src, string tgt, string text, out string value)
     {

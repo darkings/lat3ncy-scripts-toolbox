@@ -23,6 +23,7 @@ internal static class TranslationResult
         public Kind Kind { get; init; }
         public string Text { get; init; }
         public bool Ok { get; init; }
+        public bool IsError { get; init; }
         public int CharCount => Text.Length;
         public string SourceToken => Token(Kind);
 
@@ -30,7 +31,7 @@ internal static class TranslationResult
         {
             get
             {
-                if (Ok && Text.Length > 0)
+                if ((Ok || IsError) && Text.Length > 0)
                     return Text;
                 return "暂无译文";
             }
@@ -55,7 +56,20 @@ internal static class TranslationResult
         {
             Kind = Kind.Explicit,
             Text = text,
-            Ok = text.Length > 0
+            Ok = text.Length > 0,
+            IsError = false
+        };
+    }
+
+    public static Result Error(string? message)
+    {
+        string text = Normalize(message);
+        return new Result
+        {
+            Kind = Kind.Explicit,
+            Text = text,
+            Ok = false,
+            IsError = text.Length > 0
         };
     }
 
@@ -123,6 +137,12 @@ internal static class TranslationResult
         TranslationCopy.Outcome copy = TranslationCopy.Resolve("result", TranslationSource.Empty(), full);
         if (!copy.Ok || copy.Text != longText)
             return 414;
+        Result err = Error("AI 请求失败");
+        if (err.Ok || !err.IsError || err.DisplayText != "AI 请求失败")
+            return 415;
+        TranslationCopy.Outcome errCopy = TranslationCopy.Resolve("result", TranslationSource.Empty(), err);
+        if (errCopy.Ok)
+            return 416;
         return 0;
     }
 

@@ -16,7 +16,10 @@ public sealed record TranslationOutcome(
     string TargetLang,
     bool Cached,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    string? FallbackFrom = null);
+
+public sealed record AiPromptPreset(string Id, string Label, string SystemPrompt);
 
 /// <summary>
 /// Native .NET 10 HTTP/2 pooled translation engine with zero cold-start latency.
@@ -26,6 +29,16 @@ public sealed record TranslationOutcome(
 public sealed partial class TranslationEngine
 {
     private const int MaxHttpResponseBytes = 2 * 1024 * 1024;
+    private const int AuthCooldownSeconds = 300;
+    private const int DefaultMaxSegmentChars = 1800;
+
+    private static readonly AiPromptPreset[] BuiltInPresets =
+    [
+        new("polish", "润色英文", "You are a concise writing editor. Polish the user's text into natural, clear, idiomatic English. Output ONLY the polished text without explanation."),
+        new("summarize", "总结要点", "You are a concise assistant. Summarize the key points of the user's text in Simplified Chinese using short bullet points."),
+        new("explain", "解释代码", "You are a senior software engineer. Explain what the user's code or technical snippet does concisely in Simplified Chinese."),
+        new("fix_grammar", "纠错与改写", "You are a careful editor. Fix grammar, spelling, and awkward phrasing while preserving meaning and original language. Output ONLY the corrected text without explanation.")
+    ];
 
     private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
     {
@@ -34,23 +47,76 @@ public sealed partial class TranslationEngine
         AutomaticDecompression = System.Net.DecompressionMethods.All
     })
     {
-        Timeout = TimeSpan.FromSeconds(15)
+        Timeout = Timeout.InfiniteTimeSpan
     };
 
     private readonly string _repoRoot;
     private readonly RollingLogger _logger;
     private readonly HttpClient _http;
     private readonly string? _vaultPathOverride;
+    private readonly string? _cooldownPathOverride;
 
-    public TranslationEngine(string repoRoot, HttpClient? httpClient = null, RollingLogger? logger = null, string? vaultPathOverride = null)
+    public TranslationEngine(
+        string repoRoot,
+        HttpClient? httpClient = null,
+        RollingLogger? logger = null,
+        string? vaultPathOverride = null,
+        string? cooldownPathOverride = null)
     {
         _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
         _http = httpClient ?? SharedHttp;
         _logger = logger ?? new RollingLogger(Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate.log"));
         _vaultPathOverride = vaultPathOverride;
+        _cooldownPathOverride = cooldownPathOverride;
     }
 
     public string ConfigPath => Path.Combine(_repoRoot, "tools", "translate", "config.toml");
+
+    public IReadOnlyList<AiPromptPreset> GetAiPromptPresets() =>
+        GetAiPromptPresets(TomlDocumentStore.LoadFile(ConfigPath));
+
+    public static IReadOnlyList<AiPromptPreset> GetAiPromptPresets(TomlDocumentStore.TomlDocument cfg)
+    {
+        var list = new List<AiPromptPreset>(BuiltInPresets);
+        var indexById = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < list.Count; i++)
+            indexById[list[i].Id] = i;
+
+        const string prefix = "ai_prompts.";
+        foreach (var (key, entry) in cfg.Entries)
+        {
+            if (!key.StartsWith(prefix, StringComparison.Ordinal) || entry.Value is not string raw)
+                continue;
+            string id = key[prefix.Length..].Trim().ToLowerInvariant();
+            string trimmed = raw.Trim();
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(trimmed))
+                continue;
+
+            string label = id;
+            string prompt = trimmed;
+            int bar = trimmed.IndexOf('|');
+            if (bar > 0 && bar < trimmed.Length - 1)
+            {
+                string maybeLabel = trimmed[..bar].Trim();
+                string maybePrompt = trimmed[(bar + 1)..].Trim();
+                if (!string.IsNullOrEmpty(maybeLabel) && !string.IsNullOrEmpty(maybePrompt))
+                {
+                    label = maybeLabel;
+                    prompt = maybePrompt;
+                }
+            }
+
+            var preset = new AiPromptPreset(id, label, prompt);
+            if (indexById.TryGetValue(id, out int idx))
+                list[idx] = preset;
+            else
+            {
+                indexById[id] = list.Count;
+                list.Add(preset);
+            }
+        }
+        return list;
+    }
 
     public static (string Source, string Target) ResolveDirection(string text, string sourcePref, string targetPref)
     {
@@ -112,41 +178,120 @@ public sealed partial class TranslationEngine
         string primary = cfg.GetString("engine", "tencent").Trim().ToLowerInvariant();
         bool fallbackWithoutCreds = cfg.GetBool("fallback_without_credentials", true);
         bool fallbackOnAuth = cfg.GetBool("fallback_on_auth_error", true);
+        double timeoutSec = Math.Clamp(cfg.GetDouble("timeout_s", 4.0), 0.25, 30.0);
+        int maxCacheFiles = Math.Clamp(cfg.GetInt("cache.max_files", 500), 10, 10000);
 
+        if (trimmed.Length > DefaultMaxSegmentChars)
+        {
+            var segments = SplitIntoSegments(trimmed, DefaultMaxSegmentChars);
+            if (segments.Count > 1)
+            {
+                var combined = new StringBuilder(trimmed.Length + 64);
+                string lastEngine = primary;
+                string? anyFallbackFrom = null;
+                bool allCached = true;
+                foreach (var (segText, sep) in segments)
+                {
+                    if (string.IsNullOrWhiteSpace(segText))
+                    {
+                        combined.Append(segText);
+                        combined.Append(sep);
+                        continue;
+                    }
+                    var segOutcome = await TranslateSingleAsync(
+                        segText, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct);
+                    if (!segOutcome.Ok)
+                        return segOutcome;
+                    combined.Append(segOutcome.Text);
+                    combined.Append(sep);
+                    lastEngine = segOutcome.Engine;
+                    if (!string.IsNullOrEmpty(segOutcome.FallbackFrom))
+                        anyFallbackFrom ??= segOutcome.FallbackFrom;
+                    allCached &= segOutcome.Cached;
+                }
+                return new TranslationOutcome(true, combined.ToString(), lastEngine, src, tgt, allCached, FallbackFrom: anyFallbackFrom);
+            }
+        }
+
+        return await TranslateSingleAsync(
+            trimmed, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct);
+    }
+
+    private async Task<TranslationOutcome> TranslateSingleAsync(
+        string trimmed,
+        string src,
+        string tgt,
+        string primary,
+        bool fallbackWithoutCreds,
+        bool fallbackOnAuth,
+        double timeoutSec,
+        int maxCacheFiles,
+        TomlDocumentStore.TomlDocument cfg,
+        CancellationToken ct)
+    {
         var chain = BuildEngineChain(primary, cfg);
         string? lastError = null;
+        string? fallbackFrom = null;
         foreach (string engine in chain)
         {
             if (TryReadCache(engine, src, tgt, trimmed, out string cached))
-                return new TranslationOutcome(true, cached, engine, src, tgt, true);
+                return new TranslationOutcome(true, cached, engine, src, tgt, true, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null);
 
+            string? cooldownFp = fallbackOnAuth ? ComputeAuthCooldownFingerprint(engine, cfg) : null;
+            if (cooldownFp != null && IsAuthCooldownActive(cooldownFp))
+            {
+                lastError = "auth_cooldown";
+                fallbackFrom ??= engine;
+                _logger.Warn($"engine={engine} skipped due to auth_cooldown");
+                continue;
+            }
+
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
             try
             {
                 string translated = engine switch
                 {
-                    "tencent" => await TranslateTencentAsync(trimmed, src, tgt, cfg, ct),
-                    "aliyun" => await TranslateAliyunAsync(trimmed, src, tgt, cfg, ct),
-                    "google_gtx" or "google" => await TranslateGoogleGtxAsync(trimmed, src, tgt, ct),
-                    "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync(trimmed, src, tgt, cfg, ct),
+                    "tencent" => await TranslateTencentAsync(trimmed, src, tgt, cfg, reqCts.Token),
+                    "aliyun" => await TranslateAliyunAsync(trimmed, src, tgt, cfg, reqCts.Token),
+                    "google_gtx" or "google" => await TranslateGoogleGtxAsync(trimmed, src, tgt, reqCts.Token),
+                    "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync(trimmed, src, tgt, cfg, reqCts.Token),
                     _ => throw new InvalidOperationException($"unsupported_engine:{engine}")
                 };
 
-                WriteCache(engine, src, tgt, trimmed, translated);
-                return new TranslationOutcome(true, translated, engine, src, tgt, false);
+                if (cooldownFp != null)
+                    ClearAuthCooldown(cooldownFp);
+                WriteCache(engine, src, tgt, trimmed, translated, maxCacheFiles);
+                return new TranslationOutcome(true, translated, engine, src, tgt, false, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null);
             }
-            catch (MissingCredentialsException) when (fallbackWithoutCreds)
+            catch (MissingCredentialsException)
             {
+                if (!fallbackWithoutCreds)
+                    return new TranslationOutcome(false, "", engine, src, tgt, false, "credentials_missing", "翻译服务尚未配置密钥");
                 lastError = "credentials_missing";
+                fallbackFrom ??= engine;
                 continue;
             }
-            catch (AuthFailedException) when (fallbackOnAuth)
+            catch (AuthFailedException)
             {
+                if (!fallbackOnAuth)
+                    return new TranslationOutcome(false, "", engine, src, tgt, false, "auth_failed", "翻译密钥无效或鉴权失败");
+                if (cooldownFp != null)
+                    RecordAuthCooldown(cooldownFp);
                 lastError = "auth_failed";
+                fallbackFrom ??= engine;
                 continue;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                lastError = "timeout";
+                fallbackFrom ??= engine;
+                _logger.Warn($"engine={engine} failed kind=timeout");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 lastError = ex.GetType().Name;
+                fallbackFrom ??= engine;
                 _logger.Warn($"engine={engine} failed kind={lastError}");
             }
         }
@@ -154,17 +299,124 @@ public sealed partial class TranslationEngine
         return new TranslationOutcome(false, "", primary, src, tgt, false, lastError ?? "network", "翻译服务暂时不可用");
     }
 
+    public static List<(string Text, string Separator)> SplitIntoSegments(string text, int maxSegmentChars = DefaultMaxSegmentChars)
+    {
+        var result = new List<(string Text, string Separator)>();
+        if (string.IsNullOrEmpty(text))
+            return result;
+        if (text.Length <= maxSegmentChars)
+        {
+            result.Add((text, ""));
+            return result;
+        }
+
+        // First split on paragraph breaks ("\r\n\r\n" or "\n\n") preserving exact separators.
+        var blocks = SplitPreservingSeparator(text, "\r\n\r\n", "\n\n");
+        foreach (var (block, sep) in blocks)
+        {
+            if (block.Length <= maxSegmentChars)
+            {
+                result.Add((block, sep));
+                continue;
+            }
+
+            // Next split oversized paragraphs on single newlines.
+            var lines = SplitPreservingSeparator(block, "\r\n", "\n");
+            for (int li = 0; li < lines.Count; li++)
+            {
+                string line = lines[li].Text;
+                string lineSep = li == lines.Count - 1 ? sep : lines[li].Separator;
+                if (line.Length <= maxSegmentChars)
+                {
+                    result.Add((line, lineSep));
+                    continue;
+                }
+
+                // Fall back to sentence/space-aware chunking without breaking UTF-16 surrogate pairs.
+                int pos = 0;
+                while (pos < line.Length)
+                {
+                    int remaining = line.Length - pos;
+                    if (remaining <= maxSegmentChars)
+                    {
+                        result.Add((line[pos..], lineSep));
+                        break;
+                    }
+
+                    int limit = pos + maxSegmentChars;
+                    int cut = -1;
+                    int minCut = pos + Math.Max(1, maxSegmentChars / 2);
+                    for (int i = limit - 1; i >= minCut; i--)
+                    {
+                        char ch = line[i];
+                        if (ch is '。' or '！' or '？' or '.' or '!' or '?' or ';' or '；')
+                        {
+                            cut = i + 1;
+                            break;
+                        }
+                    }
+                    if (cut < 0)
+                    {
+                        for (int i = limit - 1; i >= minCut; i--)
+                        {
+                            if (char.IsWhiteSpace(line[i]))
+                            {
+                                cut = i + 1;
+                                break;
+                            }
+                        }
+                    }
+                    if (cut < 0)
+                    {
+                        cut = limit;
+                        if (cut > pos && cut < line.Length && char.IsHighSurrogate(line[cut - 1]) && char.IsLowSurrogate(line[cut]))
+                            cut--;
+                    }
+                    result.Add((line[pos..cut], ""));
+                    pos = cut;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static List<(string Text, string Separator)> SplitPreservingSeparator(string text, string sepA, string sepB)
+    {
+        var items = new List<(string Text, string Separator)>();
+        int start = 0;
+        while (start < text.Length)
+        {
+            int idxA = text.IndexOf(sepA, start, StringComparison.Ordinal);
+            int idxB = text.IndexOf(sepB, start, StringComparison.Ordinal);
+            int idx;
+            string sep;
+            if (idxA >= 0 && (idxB < 0 || idxA <= idxB)) { idx = idxA; sep = sepA; }
+            else if (idxB >= 0) { idx = idxB; sep = sepB; }
+            else
+            {
+                items.Add((text[start..], ""));
+                break;
+            }
+            items.Add((text[start..idx], sep));
+            start = idx + sep.Length;
+        }
+        return items;
+    }
+
     public async Task<(bool Ok, string Message)> TestProviderAsync(string provider, CancellationToken ct = default)
     {
         var cfg = TomlDocumentStore.LoadFile(ConfigPath);
+        double timeoutSec = Math.Clamp(cfg.GetDouble("timeout_s", 4.0), 0.25, 30.0);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(45.0, timeoutSec * 5.0)));
         string p = provider.Trim().ToLowerInvariant();
         try
         {
             string sample = p switch
             {
-                "tencent" => await TranslateTencentAsync("hello", "en", "zh", cfg, ct),
-                "aliyun" => await TranslateAliyunAsync("hello", "en", "zh", cfg, ct),
-                "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync("hello", "en", "zh", cfg, ct),
+                "tencent" => await TranslateTencentAsync("hello", "en", "zh", cfg, reqCts.Token),
+                "aliyun" => await TranslateAliyunAsync("hello", "en", "zh", cfg, reqCts.Token),
+                "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync("hello", "en", "zh", cfg, reqCts.Token),
                 _ => throw new InvalidOperationException("unsupported_provider")
             };
             string preview = sample.Length > 24 ? sample[..24] + "…" : sample;
@@ -178,7 +430,7 @@ public sealed partial class TranslationEngine
         {
             return (false, $"鉴权失败（{ex.Message}），请检查密钥是否正确");
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return (false, "请求超时，请检查网络连接");
         }
@@ -188,7 +440,14 @@ public sealed partial class TranslationEngine
         }
     }
 
-    public async Task<(bool Ok, string Text)> RunPromptActionAsync(string text, string action, CancellationToken ct = default)
+    public Task<(bool Ok, string Text)> RunPromptActionAsync(string text, string action, CancellationToken ct = default) =>
+        StreamPromptActionAsync(text, action, null, ct);
+
+    public async Task<(bool Ok, string Text)> StreamPromptActionAsync(
+        string text,
+        string action,
+        Action<string>? onDelta,
+        CancellationToken ct = default)
     {
         string trimmed = text?.Trim() ?? "";
         if (string.IsNullOrEmpty(trimmed))
@@ -200,13 +459,14 @@ public sealed partial class TranslationEngine
         if (string.IsNullOrWhiteSpace(baseUrl))
             return (false, "请先在「翻译设置 → 高级设置」中填写 OpenAI / Ollama 接口地址（openai.base_url）。");
 
-        string systemPrompt = action.Trim().ToLowerInvariant() switch
-        {
-            "polish" => "You are a concise writing editor. Polish the user's text into natural, clear, idiomatic English. Output ONLY the polished text without explanation.",
-            "summarize" => "You are a concise assistant. Summarize the key points of the user's text in Simplified Chinese using short bullet points.",
-            "explain" => "You are a senior software engineer. Explain what the user's code or technical snippet does concisely in Simplified Chinese.",
-            _ => "Respond concisely in Simplified Chinese."
-        };
+        double timeoutSec = Math.Clamp(cfg.GetDouble("timeout_s", 4.0), 0.25, 30.0);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(45.0, timeoutSec * 5.0)));
+
+        string actionId = action.Trim().ToLowerInvariant();
+        var preset = GetAiPromptPresets(cfg).FirstOrDefault(p => string.Equals(p.Id, actionId, StringComparison.OrdinalIgnoreCase));
+        string systemPrompt = preset?.SystemPrompt ?? "Respond concisely in Simplified Chinese.";
+        bool wantsStream = onDelta != null;
 
         try
         {
@@ -215,6 +475,7 @@ public sealed partial class TranslationEngine
             {
                 model,
                 temperature = 0.2,
+                stream = wantsStream,
                 messages = new[]
                 {
                     new { role = "system", content = systemPrompt },
@@ -227,16 +488,72 @@ public sealed partial class TranslationEngine
             if (!string.IsNullOrWhiteSpace(apiKey))
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
-            string body = await SendBoundedAsync(req, ct);
-            using var doc = JsonDocument.Parse(body);
-            string content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-            return (true, content.Trim());
+            if (!wantsStream)
+            {
+                string body = await SendBoundedAsync(req, reqCts.Token);
+                using var doc = JsonDocument.Parse(body);
+                return (true, ExtractOpenAiContent(doc.RootElement));
+            }
+
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                if ((int)resp.StatusCode is 401 or 403)
+                    throw new AuthFailedException($"http_{(int)resp.StatusCode}");
+                throw new HttpRequestException($"http_{(int)resp.StatusCode}");
+            }
+
+            string? mediaType = resp.Content.Headers.ContentType?.MediaType;
+            if (string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var sb = new StringBuilder();
+                int bytesRead = 0;
+                while (true)
+                {
+                    string? line = await reader.ReadLineAsync(reqCts.Token);
+                    if (line == null) break;
+                    bytesRead += Encoding.UTF8.GetByteCount(line) + 1;
+                    if (bytesRead > MaxHttpResponseBytes)
+                        throw new InvalidDataException("response_too_large");
+
+                    if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string data = line[5..].Trim();
+                    if (string.IsNullOrEmpty(data)) continue;
+                    if (data == "[DONE]") break;
+
+                    string? delta = TryExtractSseDelta(data);
+                    if (!string.IsNullOrEmpty(delta))
+                    {
+                        sb.Append(delta);
+                        onDelta!(sb.ToString());
+                    }
+                }
+                string finalText = sb.ToString().Trim();
+                if (string.IsNullOrEmpty(finalText))
+                    throw new InvalidOperationException("empty_choices");
+                return (true, finalText);
+            }
+            else
+            {
+                string body = await ReadResponseContentBoundedAsync(resp, reqCts.Token);
+                using var doc = JsonDocument.Parse(body);
+                string content = ExtractOpenAiContent(doc.RootElement);
+                onDelta!(content);
+                return (true, content);
+            }
         }
         catch (AuthFailedException ex)
         {
             return (false, $"AI 鉴权失败（{ex.Message}），请检查 OpenAI API Key。");
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
         {
             return (false, "AI 请求超时，请检查本地 Ollama 或接口连接。");
         }
@@ -244,6 +561,25 @@ public sealed partial class TranslationEngine
         {
             return (false, $"AI 请求失败（{ex.GetType().Name}）");
         }
+    }
+
+    private static string? TryExtractSseDelta(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+                return null;
+            var first = choices[0];
+            if (first.TryGetProperty("delta", out var deltaEl) && deltaEl.ValueKind == JsonValueKind.Object
+                && deltaEl.TryGetProperty("content", out var dc) && dc.ValueKind == JsonValueKind.String)
+                return dc.GetString();
+            if (first.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.Object
+                && msgEl.TryGetProperty("content", out var mc) && mc.ValueKind == JsonValueKind.String)
+                return mc.GetString();
+        }
+        catch { }
+        return null;
     }
 
     private static List<string> BuildEngineChain(string primary, TomlDocumentStore.TomlDocument cfg)
@@ -263,14 +599,15 @@ public sealed partial class TranslationEngine
         if (string.IsNullOrWhiteSpace(secretId) || string.IsNullOrWhiteSpace(secretKey))
             throw new MissingCredentialsException();
 
-        string host = cfg.GetString("tencent.endpoint", "tmt.tencentcloudapi.com");
+        string host = SanitizeHost(cfg.GetString("tencent.endpoint", "tmt.tencentcloudapi.com"));
         string region = cfg.GetString("tencent.region", "ap-shanghai");
+        int projectId = Math.Max(0, cfg.GetInt("tencent.project_id", 0));
         string payload = JsonSerializer.Serialize(new
         {
             SourceText = text,
             Source = src,
             Target = tgt,
-            ProjectId = 0
+            ProjectId = projectId
         });
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -320,7 +657,7 @@ public sealed partial class TranslationEngine
         if (string.IsNullOrWhiteSpace(accessKeyId) || string.IsNullOrWhiteSpace(accessKeySecret))
             throw new MissingCredentialsException();
 
-        string endpoint = cfg.GetString("aliyun.endpoint", "mt.cn-hangzhou.aliyuncs.com").Trim();
+        string endpoint = SanitizeHost(cfg.GetString("aliyun.endpoint", "mt.cn-hangzhou.aliyuncs.com"));
         var parameters = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["AccessKeyId"] = accessKeyId,
@@ -418,13 +755,46 @@ public sealed partial class TranslationEngine
 
         string body = await SendBoundedAsync(req, ct);
         using var doc = JsonDocument.Parse(body);
-        string content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-        return content.Trim();
+        return ExtractOpenAiContent(doc.RootElement);
+    }
+
+    private static string SanitizeHost(string raw)
+    {
+        string h = raw.Trim();
+        if (h.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) h = h[8..];
+        else if (h.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) h = h[7..];
+        return h.TrimEnd('/');
+    }
+
+    private static string ExtractOpenAiContent(JsonElement root)
+    {
+        if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            throw new InvalidOperationException("empty_choices");
+        var first = choices[0];
+        if (!first.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("empty_choices");
+        if (!msg.TryGetProperty("content", out var contentEl) || contentEl.ValueKind != JsonValueKind.String)
+            throw new InvalidOperationException("empty_choices");
+        string content = contentEl.GetString()?.Trim() ?? "";
+        if (string.IsNullOrEmpty(content))
+            throw new InvalidOperationException("empty_choices");
+        return content;
     }
 
     private async Task<string> SendBoundedAsync(HttpRequestMessage request, CancellationToken ct)
     {
         using var resp = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        string text = await ReadResponseContentBoundedAsync(resp, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            if ((int)resp.StatusCode is 401 or 403) throw new AuthFailedException($"http_{(int)resp.StatusCode}");
+            throw new HttpRequestException($"http_{(int)resp.StatusCode}");
+        }
+        return text;
+    }
+
+    private static async Task<string> ReadResponseContentBoundedAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var ms = new MemoryStream();
         byte[] buffer = new byte[16384];
@@ -437,13 +807,104 @@ public sealed partial class TranslationEngine
                 throw new InvalidDataException("response_too_large");
             ms.Write(buffer, 0, read);
         }
-        string text = Encoding.UTF8.GetString(ms.ToArray());
-        if (!resp.IsSuccessStatusCode)
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private string CooldownPath => _cooldownPathOverride ?? Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate-auth-cooldown.json");
+
+    private string? ComputeAuthCooldownFingerprint(string engine, TomlDocumentStore.TomlDocument cfg)
+    {
+        return engine switch
         {
-            if ((int)resp.StatusCode is 401 or 403) throw new AuthFailedException($"http_{(int)resp.StatusCode}");
-            throw new HttpRequestException($"http_{(int)resp.StatusCode}");
+            "tencent" => BuildFp(engine,
+                CredentialStore.ResolveSecret("tencent.secret_id", "TENCENTCLOUD_SECRET_ID", _vaultPathOverride),
+                SanitizeHost(cfg.GetString("tencent.endpoint", "tmt.tencentcloudapi.com")),
+                cfg.GetString("tencent.region", "ap-shanghai"),
+                cfg.GetInt("tencent.project_id", 0).ToString()),
+            "aliyun" => BuildFp(engine,
+                CredentialStore.ResolveSecret("aliyun.access_key_id", "ALIBABA_CLOUD_ACCESS_KEY_ID", _vaultPathOverride)
+                    ?? Environment.GetEnvironmentVariable("ALIYUN_ACCESS_KEY_ID"),
+                SanitizeHost(cfg.GetString("aliyun.endpoint", "mt.cn-hangzhou.aliyuncs.com")),
+                "", ""),
+            "openai" or "llm" or "ollama" => BuildFp("openai",
+                CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride),
+                cfg.GetString("openai.base_url", "").TrimEnd('/'),
+                cfg.GetString("openai.model", "translategemma"),
+                ""),
+            _ => null
+        };
+
+        static string? BuildFp(string eng, string? credId, string endpoint, string region, string extra)
+        {
+            if (string.IsNullOrWhiteSpace(credId) && eng != "openai") return null;
+            return Sha256Hex($"{eng}|{credId ?? ""}|{endpoint}|{region}|{extra}");
         }
-        return text;
+    }
+
+    private bool IsAuthCooldownActive(string fingerprint)
+    {
+        try
+        {
+            if (!File.Exists(CooldownPath)) return false;
+            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(CooldownPath, 16384));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (!doc.RootElement.TryGetProperty(fingerprint, out var untilEl) || !untilEl.TryGetInt64(out long untilUnix))
+                return false;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return now < untilUnix && untilUnix <= now + AuthCooldownSeconds + 5;
+        }
+        catch { return false; }
+    }
+
+    private void RecordAuthCooldown(string fingerprint)
+    {
+        try
+        {
+            var dict = LoadCooldownDict();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            dict[fingerprint] = now + AuthCooldownSeconds;
+            PruneAndSaveCooldown(dict, now);
+        }
+        catch { }
+    }
+
+    private void ClearAuthCooldown(string fingerprint)
+    {
+        try
+        {
+            if (!File.Exists(CooldownPath)) return;
+            var dict = LoadCooldownDict();
+            if (dict.Remove(fingerprint))
+                PruneAndSaveCooldown(dict, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        }
+        catch { }
+    }
+
+    private Dictionary<string, long> LoadCooldownDict()
+    {
+        var dict = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (!File.Exists(CooldownPath)) return dict;
+        try
+        {
+            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(CooldownPath, 16384));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetInt64(out long v))
+                        dict[prop.Name] = v;
+                }
+            }
+        }
+        catch { }
+        return dict;
+    }
+
+    private void PruneAndSaveCooldown(Dictionary<string, long> dict, long now)
+    {
+        foreach (string expired in dict.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
+            dict.Remove(expired);
+        AtomicFile.WriteTextAtomic(CooldownPath, JsonSerializer.Serialize(dict));
     }
 
     private string CachePath => Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate-cache-v2.json");
@@ -456,9 +917,12 @@ public sealed partial class TranslationEngine
             if (!File.Exists(CachePath)) return false;
             string key = Sha256Hex($"{engine}|{src}|{tgt}|{text}");
             using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(CachePath, 2 * 1024 * 1024));
-            if (doc.RootElement.TryGetProperty(key, out var entry) && entry.ValueKind == JsonValueKind.String)
+            if (doc.RootElement.TryGetProperty(key, out var entry))
             {
-                value = entry.GetString() ?? "";
+                if (entry.ValueKind == JsonValueKind.String)
+                    value = entry.GetString() ?? "";
+                else if (entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("v", out var vEl) && vEl.ValueKind == JsonValueKind.String)
+                    value = vEl.GetString() ?? "";
                 return !string.IsNullOrEmpty(value);
             }
         }
@@ -466,30 +930,64 @@ public sealed partial class TranslationEngine
         return false;
     }
 
-    private void WriteCache(string engine, string src, string tgt, string text, string translated)
+    private void WriteCache(string engine, string src, string tgt, string text, string translated, int maxEntries = 500)
     {
+        using var mutex = new Mutex(false, "Local\\Lat3ncyToolbox-TranslateCache");
+        bool acquired = false;
         try
         {
-            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+            try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(2)); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired) return;
+
+            var dict = new Dictionary<string, CacheEntry>(StringComparer.Ordinal);
             if (File.Exists(CachePath))
             {
                 try
                 {
-                    dict = JsonSerializer.Deserialize<Dictionary<string, string>>(AtomicFile.ReadTextBounded(CachePath, 2 * 1024 * 1024))
-                        ?? new Dictionary<string, string>(StringComparer.Ordinal);
+                    using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(CachePath, 2 * 1024 * 1024));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in doc.RootElement.EnumerateObject())
+                        {
+                            if (prop.Value.ValueKind == JsonValueKind.String)
+                                dict[prop.Name] = new CacheEntry(prop.Value.GetString() ?? "", 0);
+                            else if (prop.Value.ValueKind == JsonValueKind.Object
+                                && prop.Value.TryGetProperty("v", out var vEl) && vEl.ValueKind == JsonValueKind.String)
+                            {
+                                long ts = prop.Value.TryGetProperty("t", out var tEl) && tEl.TryGetInt64(out long tVal) ? tVal : 0;
+                                dict[prop.Name] = new CacheEntry(vEl.GetString() ?? "", ts);
+                            }
+                        }
+                    }
                 }
                 catch { }
             }
-            if (dict.Count > 500)
+
+            string cacheKey = Sha256Hex($"{engine}|{src}|{tgt}|{text}");
+            dict[cacheKey] = new CacheEntry(translated, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+            if (dict.Count > maxEntries)
             {
-                foreach (string oldKey in dict.Keys.Take(dict.Count - 400).ToList())
+                int removeCount = dict.Count - Math.Max(1, (int)(maxEntries * 0.8));
+                foreach (string oldKey in dict.OrderBy(kv => kv.Value.Timestamp).Take(removeCount).Select(kv => kv.Key).ToList())
                     dict.Remove(oldKey);
             }
-            dict[Sha256Hex($"{engine}|{src}|{tgt}|{text}")] = translated;
-            AtomicFile.WriteTextAtomic(CachePath, JsonSerializer.Serialize(dict));
+
+            var serialized = dict.ToDictionary(kv => kv.Key, kv => new { v = kv.Value.Value, t = kv.Value.Timestamp }, StringComparer.Ordinal);
+            AtomicFile.WriteTextAtomic(CachePath, JsonSerializer.Serialize(serialized));
         }
         catch { }
+        finally
+        {
+            if (acquired)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+        }
     }
+
+    private sealed record CacheEntry(string Value, long Timestamp);
 
     private static string Sha256Hex(string input) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant();

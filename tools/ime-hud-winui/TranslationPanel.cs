@@ -34,6 +34,7 @@ internal sealed class TranslationPanel
     readonly MenuFlyoutSubItem _targetLanguage = new() { Text = "切换目标语言", IsEnabled = false };
     readonly MenuFlyoutItem _copyBoth = new() { Text = "复制原文与译文", IsEnabled = false };
     readonly MenuFlyoutItem _exportMarkdown = new() { Text = "导出对照文本 (.md)", IsEnabled = false };
+    readonly MenuFlyoutSubItem _aiMenu = new() { Text = "AI 快捷指令" };
     readonly MenuFlyoutSubItem _historyMenu = new() { Text = "本地翻译历史" };
     readonly MenuFlyout _menu = new();
     readonly TextBlock _progress = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 4), Visibility = Visibility.Collapsed };
@@ -160,7 +161,11 @@ internal sealed class TranslationPanel
         AutomationProperties.SetName(more, "更多翻译操作");
         ToolTipService.SetToolTip(more, "更多操作");
         var menu = _menu;
-        menu.Opening += (_, _) => PopulateHistoryMenu();
+        menu.Opening += (_, _) =>
+        {
+            PopulateAiMenu();
+            PopulateHistoryMenu();
+        };
         menu.Opened += (_, _) => MenuStateChanged?.Invoke(this, true);
         menu.Closed += (_, _) => MenuStateChanged?.Invoke(this, false);
         _retry.Click += (_, _) => WorkflowActionRequested?.Invoke(this, 3);
@@ -177,15 +182,8 @@ internal sealed class TranslationPanel
             _targetLanguage.Items.Add(item);
         }
         menu.Items.Add(_targetLanguage);
-        var aiMenu = new MenuFlyoutSubItem { Text = "AI 快捷指令" };
-        foreach (var opt in new[] { ("润色英文", "polish"), ("总结要点", "summarize"), ("解释代码", "explain") })
-        {
-            var aiItem = new MenuFlyoutItem { Text = opt.Item1 };
-            string actionKey = opt.Item2;
-            aiItem.Click += (_, _) => AiActionRequested?.Invoke(this, actionKey);
-            aiMenu.Items.Add(aiItem);
-        }
-        menu.Items.Add(aiMenu);
+        PopulateAiMenu();
+        menu.Items.Add(_aiMenu);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(_copyBoth);
         menu.Items.Add(_exportMarkdown);
@@ -358,6 +356,23 @@ internal sealed class TranslationPanel
         _copyBoth.IsEnabled = bothOk;
         _exportMarkdown.IsEnabled = bothOk;
         SetSpeechState(_speechReady, _speechPlaying);
+    }
+
+    void PopulateAiMenu()
+    {
+        _aiMenu.Items.Clear();
+        string repo = Lat3ncyToolbox.Core.Config.RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+        IReadOnlyList<Lat3ncyToolbox.Core.Translate.AiPromptPreset> presets;
+        try { presets = new Lat3ncyToolbox.Core.Translate.TranslationEngine(repo).GetAiPromptPresets(); }
+        catch { return; }
+
+        foreach (var preset in presets)
+        {
+            var aiItem = new MenuFlyoutItem { Text = preset.Label };
+            string actionKey = preset.Id;
+            aiItem.Click += (_, _) => AiActionRequested?.Invoke(this, actionKey);
+            _aiMenu.Items.Add(aiItem);
+        }
     }
 
     void PopulateHistoryMenu()

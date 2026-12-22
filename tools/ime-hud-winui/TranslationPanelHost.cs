@@ -51,6 +51,8 @@ internal sealed class TranslationPanelHost : IDisposable
     bool _backdropApplied;
     bool _closing;
     bool _disposed;
+    CancellationTokenSource? _aiCts;
+    long _aiGeneration;
 
     public IntPtr Handle => _hwnd;
     public bool IsVisible => _visible;
@@ -195,6 +197,7 @@ internal sealed class TranslationPanelHost : IDisposable
             return;
         _disposed = true;
         _closing = true;
+        CancelPendingAi();
         // 先卸钩，避免回调摸已销毁宿主。在途回调靠 _disposed / epoch 再挡一层。
         UnregisterForegroundListener();
         UnregisterOutsideClickListener();
@@ -243,6 +246,7 @@ internal sealed class TranslationPanelHost : IDisposable
 
     void ApplySource(string textSource, string payload)
     {
+        CancelPendingAi();
         NotifyAction(2);
         ResetActions();
         TranslationSource.Result source = TranslationSource.Resolve(textSource, payload, _hwnd);
@@ -292,6 +296,7 @@ internal sealed class TranslationPanelHost : IDisposable
 
     void LoadHistoryPair(string sourceText, string resultText)
     {
+        CancelPendingAi();
         _source = TranslationSource.FromExplicit(sourceText);
         _result = TranslationResult.FromExplicit(resultText);
         _content.SetSource(_source, keepResult: true);
@@ -299,32 +304,71 @@ internal sealed class TranslationPanelHost : IDisposable
         HudLog.Line("translation-history-loaded chars=" + _result.CharCount);
     }
 
+    void CancelPendingAi()
+    {
+        Interlocked.Increment(ref _aiGeneration);
+        var prev = Interlocked.Exchange(ref _aiCts, null);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch { }
+            try { prev.Dispose(); } catch { }
+        }
+    }
+
     async Task RunAiActionAsync(string action)
     {
         if (!_source.Ok || string.IsNullOrWhiteSpace(_source.DisplayText)) return;
         string sourceText = _source.DisplayText;
+        CancelPendingAi();
+        long gen = Volatile.Read(ref _aiGeneration);
+        var cts = new CancellationTokenSource();
+        _aiCts = cts;
+        CancellationToken ct = cts.Token;
+
         _content.SetResult(TranslationResult.FromExplicit("AI 处理中…"));
+        long lastUiTick = 0;
         try
         {
             string repo = Lat3ncyToolbox.Core.Config.RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
             var engine = new Lat3ncyToolbox.Core.Translate.TranslationEngine(repo);
-            var (_, text) = await Task.Run(() => engine.RunPromptActionAsync(sourceText, action));
-            if (_closing || _disposed) return;
+            var (ok, text) = await Task.Run(() => engine.StreamPromptActionAsync(
+                sourceText,
+                action,
+                partial =>
+                {
+                    if (_closing || _disposed || gen != Volatile.Read(ref _aiGeneration)) return;
+                    long now = Environment.TickCount64;
+                    long prev = Volatile.Read(ref lastUiTick);
+                    if (now - prev < 40) return;
+                    Volatile.Write(ref lastUiTick, now);
+                    string snapshot = partial;
+                    _dispatcher.TryEnqueue(() =>
+                    {
+                        if (_closing || _disposed || gen != Volatile.Read(ref _aiGeneration)) return;
+                        _content.SetResult(TranslationResult.FromExplicit(snapshot + " ▍"));
+                    });
+                },
+                ct), ct);
+            if (_closing || _disposed || gen != Volatile.Read(ref _aiGeneration)) return;
             _dispatcher.TryEnqueue(() =>
             {
-                if (_closing || _disposed) return;
-                _result = TranslationResult.FromExplicit(text);
+                if (_closing || _disposed || gen != Volatile.Read(ref _aiGeneration)) return;
+                _result = ok ? TranslationResult.FromExplicit(text) : TranslationResult.Error(text);
                 _content.SetResult(_result);
-                HudLog.Line("translation-ai-action=" + action + " chars=" + _result.CharCount);
+                HudLog.Line("translation-ai-action=" + action + " ok=" + ok + " chars=" + _result.CharCount);
             });
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer AI request, source change, or panel hide/dispose.
         }
         catch (Exception ex)
         {
-            if (_closing || _disposed) return;
+            if (_closing || _disposed || gen != Volatile.Read(ref _aiGeneration)) return;
             _dispatcher.TryEnqueue(() =>
             {
-                if (_closing || _disposed) return;
-                _result = TranslationResult.FromExplicit("AI 请求失败：" + ex.GetType().Name);
+                if (_closing || _disposed || gen != Volatile.Read(ref _aiGeneration)) return;
+                _result = TranslationResult.Error("AI 请求失败：" + ex.GetType().Name);
                 _content.SetResult(_result);
             });
         }
@@ -371,6 +415,7 @@ internal sealed class TranslationPanelHost : IDisposable
 
     void Hide()
     {
+        CancelPendingAi();
         _content.CloseMenu();
         Volatile.Write(ref _menuOpen, 0);
         if (_visible)

@@ -1128,6 +1128,131 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => RdpProfileService.ResolveProfile(repo, "../bad"));
     }
 
+    [Fact]
+    public async Task TranslationEngine_AiPromptsEditorGlossaryAndVisionSse()
+    {
+        string repo = Path.Combine(_tempRoot, "ai-vision-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        string cfgPath = Path.Combine(transDir, "config.toml");
+        File.WriteAllText(cfgPath, "[openai]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"vision-test\"\n");
+        File.WriteAllText(Path.Combine(transDir, "glossary.toml"), "lat3ncy = \"延迟工具箱\"\n");
+
+        TranslationEngine.SaveAiPromptPresets(repo, [
+            new AiPromptPreset("sql", "生成 SQL", "Convert request into SQL."),
+            new AiPromptPreset("rewrite", "重写", "Rewrite clearly.")
+        ]);
+
+        string capturedBody = "";
+        var handler = new StubHttpHandler(req =>
+        {
+            capturedBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+            string sse =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"图表显示 \"}}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{\"content\":\"正常\"}}]}\n\n" +
+                "data: [DONE]\n\n";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+            };
+        });
+        using var http = new HttpClient(handler);
+        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: Path.Combine(_tempRoot, "empty.dpapi"));
+
+        var presets = engine.GetAiPromptPresets();
+        Assert.Contains(presets, p => p.Id == "dictionary");
+        Assert.Contains(presets, p => p.Id == "sql" && p.Label == "生成 SQL");
+
+        var (gOk, _) = await engine.StreamPromptActionAsync("Check lat3ncy settings", "dictionary", _ => { });
+        Assert.True(gOk);
+        using (var bodyDoc = JsonDocument.Parse(capturedBody))
+        {
+            string sysContent = bodyDoc.RootElement.GetProperty("messages")[0].GetProperty("content").GetString() ?? "";
+            Assert.Contains("延迟工具箱", sysContent);
+        }
+
+        var chunks = new List<string>();
+        var (vOk, vText) = await engine.AnalyzeImageStreamAsync([0x89, 0x50, 0x4E, 0x47], "image/png", "解读", c => { chunks.Add(c); return Task.CompletedTask; });
+        Assert.True(vOk);
+        Assert.Equal("图表显示 正常", vText);
+        Assert.Equal(["图表显示 ", "图表显示 正常"], chunks);
+        Assert.Contains("image_url", capturedBody);
+
+        var (bigOk, bigMsg) = await engine.AnalyzeImageStreamAsync(new byte[4 * 1024 * 1024 + 1], "image/png", "解读");
+        Assert.False(bigOk);
+        Assert.Contains("4 MB", bigMsg);
+
+        TranslationEngine.ResetAiPromptPresets(repo);
+        Assert.DoesNotContain(engine.GetAiPromptPresets(), p => p.Id == "sql");
+    }
+
+    [Fact]
+    public void SceneProfileService_HardwareTriggersCustomScenesAndDiffPreview()
+    {
+        string repo = Path.Combine(_tempRoot, "scene-hw-repo");
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+        File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+
+        SceneProfileService.SaveRules(repo, new SceneProfileService.SceneAutoRules(
+            AutoSwitchEnabled: false,
+            GamingProcesses: [],
+            PresentationProcesses: [],
+            LinkAudioOnScene: false,
+            LinkThemeOnScene: false,
+            AutoPresentationOnExternalMonitor: true,
+            AutoSceneOnBattery: "gaming"));
+
+        Assert.Equal(("apply", "presentation"), SceneProfileService.EvaluateAutoTrigger(repo, "explorer", monitorCount: 2, onAcPower: true));
+        Assert.Equal(("apply", "gaming"), SceneProfileService.EvaluateAutoTrigger(repo, "explorer", monitorCount: 1, onAcPower: false));
+        Assert.Equal("none", SceneProfileService.EvaluateAutoTrigger(repo, "explorer", monitorCount: 1, onAcPower: true).Action);
+
+        // Manual override blocks hardware auto-trigger.
+        SceneProfileService.ApplySceneJson(repo, "work", autoTriggered: false);
+        Assert.Equal("none", SceneProfileService.EvaluateAutoTrigger(repo, "explorer", monitorCount: 2, onAcPower: false).Action);
+        SceneProfileService.RestoreJson(repo);
+
+        var custom = SceneProfileService.CaptureCurrentAsCustomScene(repo, "my_focus", "专注模式", "测试自定义");
+        Assert.Equal("my_focus", custom.Id);
+        Assert.Contains(SceneProfileService.GetAllScenes(repo), s => s.Id == "my_focus");
+        Assert.NotEmpty(SceneProfileService.PreviewSceneDiff(repo, "gaming"));
+        Assert.False(SceneProfileService.DeleteCustomScene(repo, "gaming"));
+        Assert.True(SceneProfileService.DeleteCustomScene(repo, "my_focus"));
+    }
+
+    [Fact]
+    public void TranslationHistoryService_FavoritesEvictionSearchAndAnkiCsv()
+    {
+        string store = Path.Combine(_tempRoot, "trans-hist-v2.json");
+        TranslationHistoryService.SetEnabled(true, store);
+        Assert.True(TranslationHistoryService.TryRecord("keep, \"quoted\"\nword", "保留译文", store));
+        string favId = TranslationHistoryService.Load(store).Entries[0].Id;
+        Assert.True(TranslationHistoryService.ToggleFavorite(favId, store));
+
+        for (int i = 0; i < TranslationHistoryService.MaxEntries + 5; i++)
+            TranslationHistoryService.TryRecord($"src-{i}", $"res-{i}", store);
+
+        var loaded = TranslationHistoryService.Load(store);
+        Assert.Equal(TranslationHistoryService.MaxEntries, loaded.Entries.Count);
+        Assert.Contains(loaded.Entries, e => e.Id == favId && e.Favorite);
+
+        var favs = TranslationHistoryService.Search(favoritesOnly: true, storePath: store);
+        Assert.Single(favs);
+        var matched = TranslationHistoryService.Search("src-54", storePath: store);
+        Assert.Single(matched);
+
+        string md = TranslationHistoryService.ExportBatchMarkdown(favs);
+        Assert.Contains("★ ", md);
+        Assert.Contains("保留译文", md);
+
+        string csv = TranslationHistoryService.ExportAnkiCsv(favs);
+        Assert.StartsWith("\uFEFFSource,Translation,CreatedUtc,Favorite", csv);
+        Assert.Contains("\"keep, \"\"quoted\"\"\nword\"", csv);
+
+        Assert.True(TranslationHistoryService.DeleteEntry(favId, store));
+        Assert.Empty(TranslationHistoryService.Search(favoritesOnly: true, storePath: store));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

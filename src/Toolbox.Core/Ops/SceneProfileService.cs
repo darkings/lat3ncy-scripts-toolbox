@@ -34,7 +34,11 @@ public static class SceneProfileService
         string[] GamingProcesses,
         string[] PresentationProcesses,
         bool LinkAudioOnScene,
-        bool LinkThemeOnScene);
+        bool LinkThemeOnScene,
+        bool AutoPresentationOnExternalMonitor = false,
+        string AutoSceneOnBattery = "");
+
+    public sealed record SceneDiffItem(string Key, bool Current, bool Target);
 
     public static readonly SceneDefinition[] Scenes =
     [
@@ -105,14 +109,93 @@ public static class SceneProfileService
             }),
     ];
 
+    public static IReadOnlyList<SceneDefinition> GetAllScenes(string repoRoot)
+    {
+        var list = new List<SceneDefinition>(Scenes);
+        list.AddRange(LoadCustomScenes(repoRoot));
+        return list;
+    }
+
+    public static void SaveCustomScene(string repoRoot, SceneDefinition scene)
+    {
+        string id = scene.Id?.Trim().ToLowerInvariant() ?? "";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[a-z0-9_-]{1,32}$"))
+            throw new ArgumentException("invalid_scene_id", nameof(scene));
+        if (Scenes.Any(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("cannot_overwrite_builtin_scene");
+
+        var safeOverrides = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var (k, v) in scene.Overrides)
+        {
+            if (k is "feature_CapsLockIme_enabled" or "hotkey_CapsLockIme_enabled" or "binding_CapsLockIme")
+                continue;
+            safeOverrides[k] = v;
+        }
+
+        var existing = LoadCustomScenes(repoRoot).Where(s => !string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)).ToList();
+        existing.Add(new SceneDefinition(id, string.IsNullOrWhiteSpace(scene.Label) ? id : scene.Label.Trim(), scene.Description?.Trim() ?? "", safeOverrides));
+        SaveCustomScenes(repoRoot, existing);
+    }
+
+    public static bool DeleteCustomScene(string repoRoot, string sceneId)
+    {
+        string id = sceneId?.Trim().ToLowerInvariant() ?? "";
+        if (Scenes.Any(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        var existing = LoadCustomScenes(repoRoot);
+        int removed = existing.RemoveAll(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return false;
+        SaveCustomScenes(repoRoot, existing);
+        return true;
+    }
+
+    public static SceneDefinition CaptureCurrentAsCustomScene(string repoRoot, string id, string label, string description)
+    {
+        using var ctrlDoc = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repoRoot));
+        var values = ctrlDoc.RootElement.GetProperty("values");
+        var overrides = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var prop in values.EnumerateObject())
+        {
+            if (prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False
+                && (prop.Name.StartsWith("feature_", StringComparison.Ordinal) || prop.Name.StartsWith("module_", StringComparison.Ordinal))
+                && prop.Name is not ("feature_CapsLockIme_enabled" or "hotkey_CapsLockIme_enabled"))
+            {
+                overrides[prop.Name] = prop.Value.GetBoolean();
+            }
+        }
+        var def = new SceneDefinition(id.Trim().ToLowerInvariant(), label.Trim(), description.Trim(), overrides);
+        SaveCustomScene(repoRoot, def);
+        return def;
+    }
+
+    public static IReadOnlyList<SceneDiffItem> PreviewSceneDiff(string repoRoot, string sceneId)
+    {
+        var scene = GetAllScenes(repoRoot).FirstOrDefault(s => string.Equals(s.Id, sceneId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException("invalid_scene");
+        using var ctrlDoc = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repoRoot));
+        var values = ctrlDoc.RootElement.GetProperty("values");
+        var diffs = new List<SceneDiffItem>();
+        foreach (var (k, target) in scene.Overrides)
+        {
+            if (k is "feature_CapsLockIme_enabled" or "hotkey_CapsLockIme_enabled" or "binding_CapsLockIme")
+                continue;
+            bool current = values.TryGetProperty(k, out var curEl) && curEl.ValueKind == JsonValueKind.True;
+            if (current != target)
+                diffs.Add(new SceneDiffItem(k, current, target));
+        }
+        return diffs;
+    }
+
     public static string GetSnapshotJson(string repoRoot)
     {
         var state = ReadState(repoRoot);
-        var items = Scenes.Select(s => new
+        var builtInIds = Scenes.Select(s => s.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var items = GetAllScenes(repoRoot).Select(s => new
         {
             id = s.Id,
             label = s.Label,
             description = s.Description,
+            custom = !builtInIds.Contains(s.Id),
             active = string.Equals(state.Active, s.Id, StringComparison.Ordinal)
         }).ToArray();
 
@@ -132,24 +215,26 @@ public static class SceneProfileService
     {
         string path = RulesPath(repoRoot);
         if (!File.Exists(path))
-            return new SceneAutoRules(false, [], [], false, false);
+            return new SceneAutoRules(false, [], [], false, false, false, "");
         try
         {
             using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(path, MaxStateBytes));
             var r = doc.RootElement;
             if (r.ValueKind != JsonValueKind.Object)
-                return new SceneAutoRules(false, [], [], false, false);
+                return new SceneAutoRules(false, [], [], false, false, false, "");
 
             return new SceneAutoRules(
                 AutoSwitchEnabled: r.TryGetProperty("auto_switch_enabled", out var ae) && ae.ValueKind == JsonValueKind.True,
                 GamingProcesses: ReadNormalizedProcessArray(r, "gaming_processes"),
                 PresentationProcesses: ReadNormalizedProcessArray(r, "presentation_processes"),
                 LinkAudioOnScene: r.TryGetProperty("link_audio_on_scene", out var la) && la.ValueKind == JsonValueKind.True,
-                LinkThemeOnScene: r.TryGetProperty("link_theme_on_scene", out var lt) && lt.ValueKind == JsonValueKind.True);
+                LinkThemeOnScene: r.TryGetProperty("link_theme_on_scene", out var lt) && lt.ValueKind == JsonValueKind.True,
+                AutoPresentationOnExternalMonitor: r.TryGetProperty("auto_presentation_on_external_monitor", out var em) && em.ValueKind == JsonValueKind.True,
+                AutoSceneOnBattery: r.TryGetProperty("auto_scene_on_battery", out var bat) && bat.ValueKind == JsonValueKind.String ? bat.GetString() ?? "" : "");
         }
         catch
         {
-            return new SceneAutoRules(false, [], [], false, false);
+            return new SceneAutoRules(false, [], [], false, false, false, "");
         }
     }
 
@@ -162,26 +247,39 @@ public static class SceneProfileService
             gaming_processes = NormalizeProcessList(rules.GamingProcesses),
             presentation_processes = NormalizeProcessList(rules.PresentationProcesses),
             link_audio_on_scene = rules.LinkAudioOnScene,
-            link_theme_on_scene = rules.LinkThemeOnScene
+            link_theme_on_scene = rules.LinkThemeOnScene,
+            auto_presentation_on_external_monitor = rules.AutoPresentationOnExternalMonitor,
+            auto_scene_on_battery = (rules.AutoSceneOnBattery ?? "").Trim().ToLowerInvariant()
         };
         AtomicFile.WriteTextAtomic(RulesPath(repoRoot), JsonSerializer.Serialize(payload, CompactJson));
     }
 
-    public static (string Action, string? SceneId) EvaluateAutoTrigger(string repoRoot, string? foregroundProcessName)
+    public static (string Action, string? SceneId) EvaluateAutoTrigger(
+        string repoRoot,
+        string? foregroundProcessName,
+        int monitorCount = 1,
+        bool? onAcPower = null)
     {
         var rules = GetRules(repoRoot);
-        if (!rules.AutoSwitchEnabled)
+        bool anyRuleEnabled = rules.AutoSwitchEnabled
+            || rules.AutoPresentationOnExternalMonitor
+            || !string.IsNullOrWhiteSpace(rules.AutoSceneOnBattery);
+        if (!anyRuleEnabled)
             return ("none", null);
 
         string proc = NormalizeProcessName(foregroundProcessName);
         string? matched = null;
-        if (!string.IsNullOrEmpty(proc))
+        if (rules.AutoSwitchEnabled && !string.IsNullOrEmpty(proc))
         {
             if (rules.GamingProcesses.Contains(proc, StringComparer.OrdinalIgnoreCase))
                 matched = "gaming";
             else if (rules.PresentationProcesses.Contains(proc, StringComparer.OrdinalIgnoreCase))
                 matched = "presentation";
         }
+        if (matched == null && rules.AutoPresentationOnExternalMonitor && monitorCount >= 2)
+            matched = "presentation";
+        if (matched == null && onAcPower == false && !string.IsNullOrWhiteSpace(rules.AutoSceneOnBattery))
+            matched = rules.AutoSceneOnBattery.Trim().ToLowerInvariant();
 
         var state = ReadState(repoRoot);
         if (matched != null)
@@ -201,7 +299,7 @@ public static class SceneProfileService
 
     public static string ApplySceneJson(string repoRoot, string sceneId, bool autoTriggered = false)
     {
-        var scene = Scenes.FirstOrDefault(s => string.Equals(s.Id, sceneId, StringComparison.OrdinalIgnoreCase))
+        var scene = GetAllScenes(repoRoot).FirstOrDefault(s => string.Equals(s.Id, sceneId, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("invalid_scene");
 
         WithSceneMutex(repoRoot, () =>
@@ -377,9 +475,56 @@ public static class SceneProfileService
         return dict;
     }
 
+    private static List<SceneDefinition> LoadCustomScenes(string repoRoot)
+    {
+        string path = CustomScenesPath(repoRoot);
+        var list = new List<SceneDefinition>();
+        if (!File.Exists(path)) return list;
+        try
+        {
+            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(path, MaxStateBytes));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                string label = item.TryGetProperty("label", out var lEl) ? lEl.GetString() ?? id : id;
+                string desc = item.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
+                var ov = new Dictionary<string, bool>(StringComparer.Ordinal);
+                if (item.TryGetProperty("overrides", out var ovEl) && ovEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var p in ovEl.EnumerateObject())
+                    {
+                        if (p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            ov[p.Name] = p.Value.GetBoolean();
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(id))
+                    list.Add(new SceneDefinition(id, label, desc, ov));
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    private static void SaveCustomScenes(string repoRoot, List<SceneDefinition> scenes)
+    {
+        var payload = scenes.Select(s => new
+        {
+            id = s.Id,
+            label = s.Label,
+            description = s.Description,
+            overrides = s.Overrides
+        }).ToArray();
+        AtomicFile.WriteTextAtomic(CustomScenesPath(repoRoot), JsonSerializer.Serialize(payload, CompactJson));
+    }
+
     private static string StatePath(string repoRoot) =>
         Path.Combine(RepoLocator.GetStateDirectory(repoRoot), "scene-profile.json");
 
     private static string RulesPath(string repoRoot) =>
         Path.Combine(RepoLocator.GetStateDirectory(repoRoot), "scene-rules.json");
+
+    private static string CustomScenesPath(string repoRoot) =>
+        Path.Combine(RepoLocator.GetStateDirectory(repoRoot), "custom-scenes.json");
 }

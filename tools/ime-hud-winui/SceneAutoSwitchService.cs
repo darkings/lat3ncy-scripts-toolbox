@@ -31,15 +31,17 @@ internal sealed class SceneAutoSwitchService : IDisposable
         try
         {
             var rules = SceneProfileService.GetRules(_repoRoot);
-            if (!rules.AutoSwitchEnabled)
+            if (!rules.AutoSwitchEnabled && !rules.AutoPresentationOnExternalMonitor && string.IsNullOrWhiteSpace(rules.AutoSceneOnBattery))
                 return;
 
-            string? procName = TryGetForegroundProcessName();
-            var (action, sceneId) = SceneProfileService.EvaluateAutoTrigger(_repoRoot, procName);
+            string? procName = rules.AutoSwitchEnabled ? TryGetForegroundProcessName() : null;
+            int monitorCount = rules.AutoPresentationOnExternalMonitor ? Math.Max(1, GetSystemMetrics(80)) : 1;
+            bool? onAcPower = !string.IsNullOrWhiteSpace(rules.AutoSceneOnBattery) ? TryIsOnAcPower() : null;
+            var (action, sceneId) = SceneProfileService.EvaluateAutoTrigger(_repoRoot, procName, monitorCount, onAcPower);
             if (action == "apply" && !string.IsNullOrEmpty(sceneId))
             {
                 SceneProfileService.ApplySceneJson(_repoRoot, sceneId, autoTriggered: true);
-                HudLog.Line($"scene-auto=apply scene={sceneId} proc={procName ?? ""}");
+                HudLog.Line($"scene-auto=apply scene={sceneId} proc={procName ?? ""} monitors={monitorCount} ac={onAcPower?.ToString() ?? "n/a"}");
             }
             else if (action == "restore")
             {
@@ -86,4 +88,27 @@ internal sealed class SceneAutoSwitchService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SystemPowerStatus
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetSystemPowerStatus(out SystemPowerStatus status);
+
+    private static bool? TryIsOnAcPower()
+    {
+        if (!GetSystemPowerStatus(out var s)) return null;
+        return s.ACLineStatus switch { 1 => true, 0 => false, _ => null };
+    }
 }

@@ -42,6 +42,7 @@ internal static class Program
                 "toast" => HandleToast(sub),
                 "clipboard-save-image" => await HandleClipboardSaveImageAsync(sub),
                 "translate" => await HandleTranslateAsync(repo, sub),
+                "ai-vision" => await HandleAiVisionAsync(repo, sub),
                 "ocr-winrt" => await HandleOcrWinRtAsync(sub),
                 "credentials" => HandleCredentials(repo, sub),
                 "scene" => HandleScene(repo, sub),
@@ -331,6 +332,40 @@ internal static class Program
         return outcome.Ok ? 0 : 1;
     }
 
+    private static async Task<int> HandleAiVisionAsync(string repo, string[] args)
+    {
+        string? imagePath = GetOption(args, "--image") ?? (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : null);
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+        {
+            Console.Error.WriteLine("ERROR|missing_image");
+            return 2;
+        }
+        string prompt = GetOption(args, "--prompt") ?? "";
+        string ext = Path.GetExtension(imagePath).ToLowerInvariant();
+        string mime = ext switch { ".jpg" or ".jpeg" => "image/jpeg", ".webp" => "image/webp", _ => "image/png" };
+        byte[] bytes = await File.ReadAllBytesAsync(imagePath);
+
+        var engine = new TranslationEngine(repo);
+        int written = 0;
+        var (ok, text) = await engine.AnalyzeImageStreamAsync(bytes, mime, prompt, partial =>
+        {
+            if (partial.Length > written)
+            {
+                Console.Write(partial[written..]);
+                written = partial.Length;
+            }
+            return Task.CompletedTask;
+        });
+        if (!ok)
+        {
+            Console.Error.WriteLine($"ERROR|{text}");
+            return 1;
+        }
+        if (written < text.Length) Console.Write(text[written..]);
+        Console.WriteLine();
+        return 0;
+    }
+
     private static async Task<int> HandleOcrWinRtAsync(string[] args)
     {
         string? file = GetOption(args, "--image") ?? (args.Length > 0 ? args[0] : null);
@@ -578,6 +613,6 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ocr-winrt|credentials|scene|rdp|rpc-ping|watchdog|start|status|reveal|open> [options]");
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|credentials|scene|rdp|rpc-ping|watchdog|start|status|reveal|open> [options]");
     }
 }

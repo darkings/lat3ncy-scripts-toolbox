@@ -27,7 +27,8 @@ public static class TranslationHistoryService
         string Id,
         string CreatedUtc,
         string Source,
-        string Result);
+        string Result,
+        bool Favorite = false);
 
     public sealed record HistoryStoreModel(
         int Version,
@@ -65,8 +66,9 @@ public static class TranslationHistoryService
                         string utc = item.TryGetProperty("created_utc", out var uEl) && uEl.ValueKind == JsonValueKind.String ? uEl.GetString() ?? "" : "";
                         string src = item.TryGetProperty("source", out var sEl) && sEl.ValueKind == JsonValueKind.String ? sEl.GetString() ?? "" : "";
                         string res = item.TryGetProperty("result", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "" : "";
+                        bool fav = item.TryGetProperty("favorite", out var fEl) && fEl.ValueKind == JsonValueKind.True;
                         if (!string.IsNullOrWhiteSpace(src) && !string.IsNullOrWhiteSpace(res))
-                            entries.Add(new HistoryEntry(id, utc, src, res));
+                            entries.Add(new HistoryEntry(id, utc, src, res, fav));
                     }
                 }
                 return new HistoryStoreModel(1, enabled, entries);
@@ -112,15 +114,117 @@ public static class TranslationHistoryService
                 return true;
             }
 
-            var updated = new List<HistoryEntry>(Math.Min(cur.Entries.Count + 1, MaxEntries))
+            var updated = new List<HistoryEntry>(cur.Entries.Count + 1)
             {
-                new(Guid.NewGuid().ToString("N")[..12], DateTimeOffset.UtcNow.ToString("O"), trimmedSrc, trimmedRes)
+                new(Guid.NewGuid().ToString("N")[..12], DateTimeOffset.UtcNow.ToString("O"), trimmedSrc, trimmedRes, false)
             };
-            for (int i = 0; i < cur.Entries.Count && updated.Count < MaxEntries; i++)
-                updated.Add(cur.Entries[i]);
+            updated.AddRange(cur.Entries);
+            EvictOverflowPreservingFavorites(updated, MaxEntries);
 
             SaveCore(path, true, updated);
             return true;
+        }
+    }
+
+    public static bool ToggleFavorite(string id, string? storePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        string path = storePath ?? GetDefaultStorePath();
+        lock (Gate)
+        {
+            var cur = Load(path);
+            int idx = cur.Entries.FindIndex(e => string.Equals(e.Id, id, StringComparison.Ordinal));
+            if (idx < 0) return false;
+            var e = cur.Entries[idx];
+            bool next = !e.Favorite;
+            cur.Entries[idx] = e with { Favorite = next };
+            SaveCore(path, cur.Enabled, cur.Entries);
+            return next;
+        }
+    }
+
+    public static bool DeleteEntry(string id, string? storePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        string path = storePath ?? GetDefaultStorePath();
+        lock (Gate)
+        {
+            var cur = Load(path);
+            int removed = cur.Entries.RemoveAll(e => string.Equals(e.Id, id, StringComparison.Ordinal));
+            if (removed == 0) return false;
+            SaveCore(path, cur.Enabled, cur.Entries);
+            return true;
+        }
+    }
+
+    public static List<HistoryEntry> Search(string? query = null, bool favoritesOnly = false, string? storePath = null)
+    {
+        var all = Load(storePath).Entries;
+        IEnumerable<HistoryEntry> q = all;
+        if (favoritesOnly)
+            q = q.Where(e => e.Favorite);
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            string needle = query.Trim();
+            q = q.Where(e => e.Source.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                || e.Result.Contains(needle, StringComparison.OrdinalIgnoreCase));
+        }
+        return q.ToList();
+    }
+
+    public static string ExportBatchMarkdown(IEnumerable<HistoryEntry> entries, DateTimeOffset? nowLocal = null)
+    {
+        DateTimeOffset ts = nowLocal ?? DateTimeOffset.Now;
+        var sb = new StringBuilder();
+        sb.AppendLine($"# 翻译历史导出 ({ts:yyyy-MM-dd HH:mm:ss})");
+        sb.AppendLine();
+        foreach (var e in entries)
+        {
+            sb.AppendLine($"## {(e.Favorite ? "★ " : "")}{e.CreatedUtc}");
+            sb.AppendLine();
+            sb.AppendLine("**原文**");
+            sb.AppendLine();
+            sb.AppendLine(e.Source.Trim());
+            sb.AppendLine();
+            sb.AppendLine("**译文**");
+            sb.AppendLine();
+            sb.AppendLine(e.Result.Trim());
+            sb.AppendLine();
+            sb.AppendLine("---");
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
+
+    public static string ExportAnkiCsv(IEnumerable<HistoryEntry> entries)
+    {
+        var sb = new StringBuilder();
+        sb.Append('\uFEFF'); // UTF-8 BOM for Excel / Anki compatibility
+        sb.AppendLine("Source,Translation,CreatedUtc,Favorite");
+        foreach (var e in entries)
+        {
+            sb.Append(CsvQuote(e.Source));
+            sb.Append(',');
+            sb.Append(CsvQuote(e.Result));
+            sb.Append(',');
+            sb.Append(CsvQuote(e.CreatedUtc));
+            sb.Append(',');
+            sb.AppendLine(e.Favorite ? "true" : "false");
+        }
+        return sb.ToString();
+    }
+
+    private static string CsvQuote(string value) =>
+        "\"" + (value ?? "").Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    private static void EvictOverflowPreservingFavorites(List<HistoryEntry> entries, int maxEntries)
+    {
+        while (entries.Count > maxEntries)
+        {
+            int removeIdx = entries.FindLastIndex(e => !e.Favorite);
+            if (removeIdx < 0)
+                removeIdx = entries.Count - 1;
+            entries.RemoveAt(removeIdx);
         }
     }
 
@@ -180,13 +284,15 @@ public static class TranslationHistoryService
                 id = e.Id,
                 created_utc = e.CreatedUtc,
                 source = e.Source,
-                result = e.Result
+                result = e.Result,
+                favorite = e.Favorite
             }).ToArray()
         };
         string json = JsonSerializer.Serialize(payload, CompactJson);
         while (Encoding.UTF8.GetByteCount(json) > MaxFileBytes - 1024 && entries.Count > 1)
         {
-            entries.RemoveAt(entries.Count - 1);
+            int removeIdx = entries.FindLastIndex(e => !e.Favorite);
+            entries.RemoveAt(removeIdx >= 0 ? removeIdx : entries.Count - 1);
             payload = new
             {
                 version = 1,
@@ -196,7 +302,8 @@ public static class TranslationHistoryService
                     id = e.Id,
                     created_utc = e.CreatedUtc,
                     source = e.Source,
-                    result = e.Result
+                    result = e.Result,
+                    favorite = e.Favorite
                 }).ToArray()
             };
             json = JsonSerializer.Serialize(payload, CompactJson);

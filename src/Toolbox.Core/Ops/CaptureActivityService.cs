@@ -157,6 +157,22 @@ public static partial class CaptureActivityService
         return JsonSerializer.Serialize(new { version = 1, status = "ok", items });
     }
 
+    public static string? TryGetLatestScreenshotPath(string repoRoot)
+    {
+        try
+        {
+            string path = Path.Combine(RepoLocator.GetStateDirectory(repoRoot), "capture-result-screenshot.json");
+            using var resultDoc = ReadObject(path, MaxResultBytes);
+            if (resultDoc == null || GetInt(resultDoc.RootElement, "version") != 1 || GetString(resultDoc.RootElement, "mode") != "Screenshot")
+                return null;
+            string? state = GetString(resultDoc.RootElement, "state");
+            if (state is not ("completed" or "partial"))
+                return null;
+            return FindUsablePath("Screenshot", resultDoc.RootElement, preferExtra: true);
+        }
+        catch { return null; }
+    }
+
     public static string ApplyActionJson(string repoRoot, string mode, string action)
     {
         if (mode is not ("Screenshot" or "Record") || action is not ("open" or "reveal" or "copy"))

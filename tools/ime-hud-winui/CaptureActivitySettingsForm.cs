@@ -64,7 +64,66 @@ internal sealed class CaptureActivitySettingsForm
             button.Click += async (_, _) => await RunActionAsync(button, mode, action);
             panel.Children.Add(button);
         }
+        if (mode == "Screenshot")
+        {
+            var visionBtn = new Button { Content = "AI 解读", IsEnabled = hasFile, HorizontalAlignment = HorizontalAlignment.Left };
+            AutomationProperties.SetName(visionBtn, "AI 解读最近截图");
+            visionBtn.Click += async (_, _) => await RunVisionAsync(visionBtn);
+            panel.Children.Add(visionBtn);
+        }
         return panel;
+    }
+
+    async Task RunVisionAsync(Button source)
+    {
+        if (_actionRunning) return;
+        _actionRunning = true;
+        source.IsEnabled = false;
+        try
+        {
+            string repo = Lat3ncyToolbox.Core.Config.RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            string? path = Lat3ncyToolbox.Core.Ops.CaptureActivityService.TryGetLatestScreenshotPath(repo);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                _summary.Text = "未找到可用的最近截图文件。";
+                return;
+            }
+            var outputBox = new TextBlock { Text = "正在调用多模态模型解读…", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Root.XamlRoot,
+                Title = "截图 AI 解读",
+                Content = new ScrollViewer { MaxHeight = 360, MinWidth = 420, Content = outputBox },
+                CloseButtonText = "关闭"
+            };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+            var streamTask = Task.Run(async () =>
+            {
+                string ext = Path.GetExtension(path).ToLowerInvariant();
+                string mime = ext is ".jpg" or ".jpeg" ? "image/jpeg" : "image/png";
+                byte[] bytes = await File.ReadAllBytesAsync(path, cts.Token);
+                var engine = new Lat3ncyToolbox.Core.Translate.TranslationEngine(repo);
+                return await engine.AnalyzeImageStreamAsync(bytes, mime, "", partial =>
+                {
+                    Root.DispatcherQueue.TryEnqueue(() => outputBox.Text = partial);
+                    return Task.CompletedTask;
+                }, cts.Token);
+            }, cts.Token);
+
+            var dialogTask = dialog.ShowAsync().AsTask();
+            var completed = await streamTask;
+            if (!completed.Ok && !cts.IsCancellationRequested)
+                outputBox.Text = completed.Text;
+            await dialogTask;
+            cts.Cancel();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { if (!_lifetime.IsCancellationRequested) _summary.Text = "AI 解读失败：" + ex.Message; }
+        finally
+        {
+            _actionRunning = false;
+            if (!_lifetime.IsCancellationRequested) source.IsEnabled = true;
+        }
     }
     bool _actionRunning;
     async Task RunActionAsync(Button source, string mode, string action)

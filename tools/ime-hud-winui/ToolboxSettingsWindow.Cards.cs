@@ -51,28 +51,238 @@ internal sealed partial class ToolboxSettingsWindow
     {
         var store = TranslationHistoryService.Load();
         var toggle = SettingsUi.Toggle(store.Enabled);
-        var state = SettingsUi.Hint($"仅保存在本机 LocalAppData（最多 {TranslationHistoryService.MaxEntries} 条，不写入仓库）；当前已保存 {store.Entries.Count} 条记录。");
+        var state = SettingsUi.Hint($"仅保存在本机 LocalAppData（最多 {TranslationHistoryService.MaxEntries} 条，收藏项受保护不被淘汰）；当前共 {store.Entries.Count} 条。");
+        var searchBox = new TextBox { PlaceholderText = "搜索原文或译文…", MinWidth = 200 };
+        var favOnly = new CheckBox { Content = "仅看收藏", IsChecked = false };
+        var listPanel = new StackPanel { Spacing = 6 };
+        var listScroll = new ScrollViewer { MaxHeight = 240, Content = listPanel };
+        var exportMdBtn = new Button { Content = "导出 Markdown" };
+        var exportCsvBtn = new Button { Content = "导出 Anki CSV" };
         var clearBtn = new Button { Content = "清空历史记录", IsEnabled = store.Entries.Count > 0 };
 
-        toggle.Toggled += (_, _) =>
+        void RebuildHistory()
         {
-            TranslationHistoryService.SetEnabled(toggle.IsOn);
+            var items = TranslationHistoryService.Search(searchBox.Text, favOnly.IsChecked == true);
             var latest = TranslationHistoryService.Load();
-            state.Text = $"仅保存在本机 LocalAppData（最多 {TranslationHistoryService.MaxEntries} 条，不写入仓库）；当前已保存 {latest.Entries.Count} 条记录。";
+            state.Text = $"仅保存在本机 LocalAppData（最多 {TranslationHistoryService.MaxEntries} 条，收藏项受保护）；当前共 {latest.Entries.Count} 条，筛选显示 {items.Count} 条。";
             clearBtn.IsEnabled = latest.Entries.Count > 0;
-        };
-        clearBtn.Click += (_, _) =>
+            exportMdBtn.IsEnabled = exportCsvBtn.IsEnabled = items.Count > 0;
+            listPanel.Children.Clear();
+
+            if (items.Count == 0)
+            {
+                listPanel.Children.Add(SettingsUi.Hint("暂无匹配记录。"));
+                return;
+            }
+            foreach (var entry in items.Take(30))
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                string srcPrev = entry.Source.Length > 48 ? entry.Source[..48] + "…" : entry.Source;
+                string resPrev = entry.Result.Length > 48 ? entry.Result[..48] + "…" : entry.Result;
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"{(entry.Favorite ? "★ " : "")}{srcPrev.Replace('\n', ' ')}  →  {resPrev.Replace('\n', ' ')}",
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                string eid = entry.Id;
+                string copyText = TranslationHistoryService.FormatBilingualPlain(entry.Source, entry.Result);
+                var starBtn = new Button { Content = entry.Favorite ? "★" : "☆" };
+                ToolTipService.SetToolTip(starBtn, entry.Favorite ? "取消收藏" : "收藏");
+                starBtn.Click += (_, _) => { TranslationHistoryService.ToggleFavorite(eid); RebuildHistory(); };
+                var copyBtn = new Button { Content = "复制" };
+                copyBtn.Click += (_, _) =>
+                {
+                    var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    pkg.SetText(copyText);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+                    state.Text = "已复制原文与译文。";
+                };
+                var delBtn = new Button { Content = "删除" };
+                delBtn.Click += (_, _) => { TranslationHistoryService.DeleteEntry(eid); RebuildHistory(); };
+                btns.Children.Add(starBtn);
+                btns.Children.Add(copyBtn);
+                btns.Children.Add(delBtn);
+                Grid.SetColumn(btns, 1);
+                row.Children.Add(btns);
+                listPanel.Children.Add(row);
+            }
+        }
+
+        toggle.Toggled += (_, _) => { TranslationHistoryService.SetEnabled(toggle.IsOn); RebuildHistory(); };
+        searchBox.TextChanged += (_, _) => RebuildHistory();
+        favOnly.Checked += (_, _) => RebuildHistory();
+        favOnly.Unchecked += (_, _) => RebuildHistory();
+        clearBtn.Click += (_, _) => { TranslationHistoryService.Clear(); RebuildHistory(); };
+
+        exportMdBtn.Click += async (_, _) =>
         {
-            TranslationHistoryService.Clear();
-            state.Text = $"已清空本机翻译历史（最多保留 {TranslationHistoryService.MaxEntries} 条）。";
-            clearBtn.IsEnabled = false;
+            var items = TranslationHistoryService.Search(searchBox.Text, favOnly.IsChecked == true);
+            if (items.Count == 0) return;
+            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id) { SuggestedFileName = "translation-history" };
+            picker.FileTypeChoices.Add("Markdown", new List<string> { ".md" });
+            var picked = await picker.PickSaveFileAsync();
+            if (picked == null) return;
+            AtomicFile.WriteTextAtomic(picked.Path, TranslationHistoryService.ExportBatchMarkdown(items));
+            state.Text = $"已导出 {items.Count} 条记录至 {Path.GetFileName(picked.Path)}";
+        };
+        exportCsvBtn.Click += async (_, _) =>
+        {
+            var items = TranslationHistoryService.Search(searchBox.Text, favOnly.IsChecked == true);
+            if (items.Count == 0) return;
+            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id) { SuggestedFileName = "translation-anki" };
+            picker.FileTypeChoices.Add("Anki CSV", new List<string> { ".csv" });
+            var picked = await picker.PickSaveFileAsync();
+            if (picked == null) return;
+            AtomicFile.WriteTextAtomic(picked.Path, TranslationHistoryService.ExportAnkiCsv(items));
+            state.Text = $"已导出 {items.Count} 条 Anki CSV 至 {Path.GetFileName(picked.Path)}";
         };
 
+        var filterRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        filterRow.Children.Add(searchBox);
+        filterRow.Children.Add(favOnly);
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        btnRow.Children.Add(exportMdBtn);
+        btnRow.Children.Add(exportCsvBtn);
+        btnRow.Children.Add(clearBtn);
+
+        RebuildHistory();
         var inner = new StackPanel { Spacing = 8 };
-        inner.Children.Add(SettingsUi.Row("记录本机翻译历史", toggle, "开启后可在翻译面板「更多操作 → 最近历史」中一键回看。"));
+        inner.Children.Add(SettingsUi.Row("记录本机翻译历史", toggle, "开启后可在翻译面板「更多操作 → 最近历史」中一键回看，并支持检索/收藏/导出。"));
         inner.Children.Add(state);
-        inner.Children.Add(clearBtn);
+        inner.Children.Add(filterRow);
+        inner.Children.Add(listScroll);
+        inner.Children.Add(btnRow);
         return new StackPanel { Padding = new Thickness(24, 0, 24, 8), Children = { SettingsUi.Card(inner) } };
+    }
+
+    Expander CreateAiPromptsCard()
+    {
+        var listPanel = new StackPanel { Spacing = 6 };
+        var feedback = SettingsUi.Hint("自定义翻译面板「AI 快捷指令」菜单中的提示词预设（保存到 tools/translate/config.toml 的 [ai_prompts] 段）。");
+        var idBox = new TextBox { PlaceholderText = "ID（如 sql）", MinWidth = 110 };
+        var labelBox = new TextBox { PlaceholderText = "菜单标题（如 生成 SQL）", MinWidth = 150 };
+        var promptBox = new TextBox { PlaceholderText = "System Prompt 内容", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 56 };
+        var addBtn = new Button { Content = "保存预设" };
+        var resetBtn = new Button { Content = "恢复内置默认" };
+
+        List<AiPromptPreset> LoadCustomOnly(string repo)
+        {
+            var builtInIds = TranslationEngine.BuiltInAiPresets.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var cfg = TomlDocumentStore.LoadFile(Path.Combine(repo, "tools", "translate", "config.toml"));
+            var custom = new List<AiPromptPreset>();
+            foreach (var (key, entry) in cfg.Entries)
+            {
+                if (!key.StartsWith("ai_prompts.", StringComparison.Ordinal) || entry.Value is not string raw) continue;
+                string id = key["ai_prompts.".Length..].Trim().ToLowerInvariant();
+                string label = id, prompt = raw.Trim();
+                int bar = prompt.IndexOf('|');
+                if (bar > 0 && bar < prompt.Length - 1) { label = prompt[..bar].Trim(); prompt = prompt[(bar + 1)..].Trim(); }
+                custom.Add(new AiPromptPreset(id, label, prompt));
+            }
+            _ = builtInIds;
+            return custom;
+        }
+
+        void RebuildPrompts()
+        {
+            listPanel.Children.Clear();
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            var all = new TranslationEngine(repo).GetAiPromptPresets();
+            var custom = LoadCustomOnly(repo);
+            var customIds = custom.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var p in all)
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                bool isOverriddenOrCustom = customIds.Contains(p.Id);
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"{p.Label} ({p.Id}){(isOverriddenOrCustom ? " · 自定义" : " · 内置")}",
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var editBtn = new Button { Content = "编辑" };
+                var captured = p;
+                editBtn.Click += (_, _) =>
+                {
+                    idBox.Text = captured.Id;
+                    labelBox.Text = captured.Label;
+                    promptBox.Text = captured.SystemPrompt;
+                };
+                btns.Children.Add(editBtn);
+                if (isOverriddenOrCustom)
+                {
+                    var delBtn = new Button { Content = "删除" };
+                    string delId = p.Id;
+                    delBtn.Click += (_, _) =>
+                    {
+                        var next = LoadCustomOnly(repo).Where(x => !string.Equals(x.Id, delId, StringComparison.OrdinalIgnoreCase)).ToList();
+                        TranslationEngine.SaveAiPromptPresets(repo, next);
+                        feedback.Text = $"已删除自定义预设：{delId}";
+                        RebuildPrompts();
+                    };
+                    btns.Children.Add(delBtn);
+                }
+                Grid.SetColumn(btns, 1);
+                row.Children.Add(btns);
+                listPanel.Children.Add(row);
+            }
+        }
+
+        addBtn.Click += (_, _) =>
+        {
+            string id = (idBox.Text ?? "").Trim().ToLowerInvariant();
+            string label = (labelBox.Text ?? "").Trim();
+            string prompt = (promptBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(prompt))
+            {
+                feedback.Text = "请填写预设 ID 和 System Prompt 内容。";
+                return;
+            }
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            var list = LoadCustomOnly(repo).Where(x => !string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase)).ToList();
+            list.Add(new AiPromptPreset(id, string.IsNullOrEmpty(label) ? id : label, prompt));
+            TranslationEngine.SaveAiPromptPresets(repo, list);
+            idBox.Text = labelBox.Text = promptBox.Text = "";
+            feedback.Text = $"已保存 AI 预设：{id}";
+            RebuildPrompts();
+        };
+        resetBtn.Click += (_, _) =>
+        {
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            TranslationEngine.ResetAiPromptPresets(repo);
+            feedback.Text = "已恢复内置 AI 预设。";
+            RebuildPrompts();
+        };
+
+        var topRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        topRow.Children.Add(idBox);
+        topRow.Children.Add(labelBox);
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        btnRow.Children.Add(addBtn);
+        btnRow.Children.Add(resetBtn);
+
+        RebuildPrompts();
+        var inner = new StackPanel { Spacing = 8 };
+        inner.Children.Add(listPanel);
+        inner.Children.Add(topRow);
+        inner.Children.Add(promptBox);
+        inner.Children.Add(btnRow);
+        inner.Children.Add(feedback);
+        return new Expander
+        {
+            Header = "AI 快捷指令预设（可视化编辑）",
+            Content = inner,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(24, 0, 24, 8)
+        };
     }
 
     Expander CreateConfigTransferCard()

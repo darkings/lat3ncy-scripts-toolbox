@@ -38,12 +38,15 @@ public sealed partial class TranslationEngine
     private const int AuthCooldownSeconds = 300;
     private const int DefaultMaxSegmentChars = 1800;
 
+    private const int MaxVisionImageBytes = 4 * 1024 * 1024;
+
     private static readonly AiPromptPreset[] BuiltInPresets =
     [
         new("polish", "润色英文", "You are a concise writing editor. Polish the user's text into natural, clear, idiomatic English. Output ONLY the polished text without explanation."),
         new("summarize", "总结要点", "You are a concise assistant. Summarize the key points of the user's text in Simplified Chinese using short bullet points."),
         new("explain", "解释代码", "You are a senior software engineer. Explain what the user's code or technical snippet does concisely in Simplified Chinese."),
-        new("fix_grammar", "纠错与改写", "You are a careful editor. Fix grammar, spelling, and awkward phrasing while preserving meaning and original language. Output ONLY the corrected text without explanation.")
+        new("fix_grammar", "纠错与改写", "You are a careful editor. Fix grammar, spelling, and awkward phrasing while preserving meaning and original language. Output ONLY the corrected text without explanation."),
+        new("dictionary", "词典释义", "You are a concise bilingual dictionary. For the given word or short phrase, output in Simplified Chinese: 1) part of speech & pronunciation (IPA), 2) core meanings, 3) 1-2 short example sentences with Chinese translation.")
     ];
 
     private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
@@ -80,6 +83,219 @@ public sealed partial class TranslationEngine
 
     public IReadOnlyList<AiPromptPreset> GetAiPromptPresets() =>
         GetAiPromptPresets(TomlDocumentStore.LoadFile(ConfigPath));
+
+    public static IReadOnlyList<AiPromptPreset> BuiltInAiPresets => BuiltInPresets;
+
+    public static void SaveAiPromptPresets(string repoRoot, IReadOnlyList<AiPromptPreset> customPresets)
+    {
+        string cfgPath = Path.Combine(RepoLocator.CanonicalizePath(repoRoot), "tools", "translate", "config.toml");
+        byte[] raw = File.Exists(cfgPath) ? AtomicFile.ReadBytesBounded(cfgPath, 256 * 1024) : [];
+        var doc = TomlDocumentStore.Parse(raw);
+
+        // Preserve non-ai_prompts lines verbatim and rewrite [ai_prompts] cleanly.
+        bool hasBom = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF;
+        string text = Encoding.UTF8.GetString(raw, hasBom ? 3 : 0, raw.Length - (hasBom ? 3 : 0));
+        string nl = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var keptLines = new List<string>();
+        bool inAiPrompts = false;
+        foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            string trimmed = line.Trim();
+            if (trimmed.StartsWith('['))
+            {
+                inAiPrompts = string.Equals(trimmed, "[ai_prompts]", StringComparison.OrdinalIgnoreCase);
+                if (inAiPrompts) continue;
+            }
+            if (inAiPrompts) continue;
+            keptLines.Add(line);
+        }
+
+        while (keptLines.Count > 0 && string.IsNullOrWhiteSpace(keptLines[^1]))
+            keptLines.RemoveAt(keptLines.Count - 1);
+
+        if (customPresets.Count > 0)
+        {
+            if (keptLines.Count > 0) keptLines.Add("");
+            keptLines.Add("[ai_prompts]");
+            foreach (var p in customPresets)
+            {
+                string id = p.Id.Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(id) || string.IsNullOrWhiteSpace(p.SystemPrompt))
+                    continue;
+                string label = string.IsNullOrWhiteSpace(p.Label) ? id : p.Label.Trim().Replace('|', '/');
+                string val = $"{label} | {p.SystemPrompt.Trim()}";
+                keptLines.Add($"{id} = {TomlDocumentStore.SerializeValue(val)}");
+            }
+        }
+
+        var enc = new UTF8Encoding(hasBom);
+        string body = string.Join(nl, keptLines) + nl;
+        byte[] pre = enc.GetPreamble();
+        byte[] content = enc.GetBytes(body);
+        byte[] outBytes = new byte[pre.Length + content.Length];
+        Buffer.BlockCopy(pre, 0, outBytes, 0, pre.Length);
+        Buffer.BlockCopy(content, 0, outBytes, pre.Length, content.Length);
+        _ = doc;
+        AtomicFile.WriteBytesAtomic(cfgPath, outBytes);
+    }
+
+    public static void ResetAiPromptPresets(string repoRoot) => SaveAiPromptPresets(repoRoot, []);
+
+    public Dictionary<string, string> LoadGlossary()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string[] paths =
+        [
+            Path.Combine(_repoRoot, "tools", "translate", "glossary.toml"),
+            Path.Combine(RepoLocator.GetLocalAppDataRoot(), "glossary.toml")
+        ];
+        foreach (string p in paths)
+        {
+            if (!File.Exists(p)) continue;
+            try
+            {
+                var doc = TomlDocumentStore.LoadFile(p);
+                foreach (var (k, e) in doc.Entries)
+                {
+                    if (e.Value is string v && !string.IsNullOrWhiteSpace(k) && !string.IsNullOrWhiteSpace(v))
+                        map[k.Trim()] = v.Trim();
+                }
+            }
+            catch { }
+        }
+        return map;
+    }
+
+    private string BuildGlossaryHint(string inputText)
+    {
+        var glossary = LoadGlossary();
+        if (glossary.Count == 0 || string.IsNullOrWhiteSpace(inputText))
+            return "";
+        var hits = glossary
+            .Where(kv => inputText.Contains(kv.Key, StringComparison.OrdinalIgnoreCase))
+            .Take(20)
+            .Select(kv => $"- {kv.Key} => {kv.Value}")
+            .ToArray();
+        return hits.Length == 0
+            ? ""
+            : "\nApply these preferred terminology translations when relevant:\n" + string.Join("\n", hits);
+    }
+
+    public async Task<(bool Ok, string Text)> AnalyzeImageStreamAsync(
+        byte[] imageBytes,
+        string mimeType,
+        string prompt,
+        Func<string, Task>? onChunk = null,
+        CancellationToken ct = default)
+    {
+        if (imageBytes == null || imageBytes.Length == 0)
+            return (false, "图片内容为空。");
+        if (imageBytes.Length > MaxVisionImageBytes)
+            return (false, $"图片超出上限（最大 {MaxVisionImageBytes / (1024 * 1024)} MB）。");
+
+        var cfg = TomlDocumentStore.LoadFile(ConfigPath);
+        string baseUrl = cfg.GetString("openai.base_url", "").TrimEnd('/');
+        string model = cfg.GetString("openai.vision_model", cfg.GetString("openai.model", "translategemma"));
+        if (string.IsNullOrWhiteSpace(baseUrl))
+            return (false, "请先在「翻译设置 → 高级设置」中填写 OpenAI / Ollama 接口地址（openai.base_url）。");
+
+        double timeoutSec = Math.Clamp(cfg.GetDouble("timeout_s", 4.0), 0.25, 30.0);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(60.0, timeoutSec * 6.0)));
+
+        string safeMime = string.IsNullOrWhiteSpace(mimeType) ? "image/png" : mimeType.Trim().ToLowerInvariant();
+        string dataUrl = $"data:{safeMime};base64,{Convert.ToBase64String(imageBytes)}";
+        string effectivePrompt = string.IsNullOrWhiteSpace(prompt)
+            ? "请用简体中文简洁准确地解读这张截图的内容（如代码、公式、报错信息或图表要点）。"
+            : prompt.Trim();
+        bool wantsStream = onChunk != null;
+
+        try
+        {
+            string? apiKey = CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride);
+            string payload = JsonSerializer.Serialize(new
+            {
+                model,
+                temperature = 0.2,
+                stream = wantsStream,
+                messages = new object[]
+                {
+                    new
+                    {
+                        role = "user",
+                        content = new object[]
+                        {
+                            new { type = "text", text = effectivePrompt },
+                            new { type = "image_url", image_url = new { url = dataUrl } }
+                        }
+                    }
+                }
+            });
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
+            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+            if (!wantsStream)
+            {
+                string body = await SendBoundedAsync(req, reqCts.Token);
+                using var doc = JsonDocument.Parse(body);
+                return (true, ExtractOpenAiContent(doc.RootElement));
+            }
+
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                if ((int)resp.StatusCode is 401 or 403)
+                    throw new AuthFailedException($"http_{(int)resp.StatusCode}");
+                throw new HttpRequestException($"http_{(int)resp.StatusCode}");
+            }
+
+            string? mediaType = resp.Content.Headers.ContentType?.MediaType;
+            if (string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var sb = new StringBuilder();
+                int bytesRead = 0;
+                while (true)
+                {
+                    string? line = await reader.ReadLineAsync(reqCts.Token);
+                    if (line == null) break;
+                    bytesRead += Encoding.UTF8.GetByteCount(line) + 1;
+                    if (bytesRead > MaxHttpResponseBytes)
+                        throw new InvalidDataException("response_too_large");
+                    if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
+                    string data = line[5..].Trim();
+                    if (string.IsNullOrEmpty(data)) continue;
+                    if (data == "[DONE]") break;
+                    string? delta = TryExtractSseDelta(data);
+                    if (!string.IsNullOrEmpty(delta))
+                    {
+                        sb.Append(delta);
+                        await onChunk!(sb.ToString());
+                    }
+                }
+                string finalText = sb.ToString().Trim();
+                if (string.IsNullOrEmpty(finalText))
+                    throw new InvalidOperationException("empty_choices");
+                return (true, finalText);
+            }
+            else
+            {
+                string body = await ReadResponseContentBoundedAsync(resp, reqCts.Token);
+                using var doc = JsonDocument.Parse(body);
+                string content = ExtractOpenAiContent(doc.RootElement);
+                await onChunk!(content);
+                return (true, content);
+            }
+        }
+        catch (AuthFailedException ex) { return (false, $"AI 鉴权失败（{ex.Message}），请检查 API Key。"); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return (false, "AI 视觉解读超时，请检查模型服务。"); }
+        catch (Exception ex) { return (false, $"AI 视觉解读失败（{ex.GetType().Name}）"); }
+    }
 
     public static IReadOnlyList<AiPromptPreset> GetAiPromptPresets(TomlDocumentStore.TomlDocument cfg)
     {
@@ -655,7 +871,7 @@ public sealed partial class TranslationEngine
 
         string actionId = action.Trim().ToLowerInvariant();
         var preset = GetAiPromptPresets(cfg).FirstOrDefault(p => string.Equals(p.Id, actionId, StringComparison.OrdinalIgnoreCase));
-        string systemPrompt = preset?.SystemPrompt ?? "Respond concisely in Simplified Chinese.";
+        string systemPrompt = (preset?.SystemPrompt ?? "Respond concisely in Simplified Chinese.") + BuildGlossaryHint(trimmed);
         bool wantsStream = onDelta != null;
 
         try
@@ -927,13 +1143,14 @@ public sealed partial class TranslationEngine
 
         string? apiKey = CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride);
         string targetName = tgt == "zh" ? "Simplified Chinese" : "English";
+        string sysPrompt = $"You are a precise translator. Translate the user text into {targetName}. Output ONLY the translation without explanation." + BuildGlossaryHint(text);
         string payload = JsonSerializer.Serialize(new
         {
             model,
             temperature = 0.1,
             messages = new[]
             {
-                new { role = "system", content = $"You are a precise translator. Translate the user text into {targetName}. Output ONLY the translation without explanation." },
+                new { role = "system", content = sysPrompt },
                 new { role = "user", content = text }
             }
         });

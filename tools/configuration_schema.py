@@ -74,6 +74,9 @@ MODULES = {
         field('log_text', '在本地日志记录朗读正文', False, help='开启后原文会写入朗读日志；关闭不删除已有日志。'),
         field('cache.max_size_mb', '缓存容量（MB）', 100, minimum=1, maximum=10240),
         field('cache.max_files', '缓存文件数', 2000, minimum=1, maximum=100000),
+        field('sherpa.zh_sid', 'Kokoro 中文说话人编号', 45, minimum=0, maximum=200),
+        field('sherpa.en_sid', 'Kokoro 英文说话人编号', 0, minimum=0, maximum=200),
+        field('sherpa.worker_idle_seconds', '离线语音预热驻留秒数（0 关闭）', 180, minimum=0, maximum=1800),
     ]),
     'ocr': dict(title='截图识别', path='tools/raycast-scripts/ocr/config.toml',
         effect='保存后下次 OCR 生效。auto 优先使用 WinRT（<100ms），无结果或失败时回退 RapidOCR；模型文件需先安装，不自动下载。', fields=[

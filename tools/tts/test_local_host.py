@@ -197,6 +197,120 @@ class LocalSynthesisTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unsafe_archive_member'):
                 mgr.install_from_archive(sym_tar, base / 'sym-target')
 
+            # Truncated bzip2 archive returns structured JSON error instead of raw EOFError traceback.
+            trunc_tar = base / 'trunc.tar.bz2'
+            raw_good = good_tar.read_bytes()
+            trunc_tar.write_bytes(raw_good[: len(raw_good) // 2])
+            buf = io.StringIO()
+            from contextlib import redirect_stdout
+            with patch.object(sys, 'argv', ['manage-sherpa-models.py', '--install-archive', str(trunc_tar), '--model-dir', str(base / 'trunc-target')]), redirect_stdout(buf):
+                code = mgr.main()
+            self.assertEqual(1, code)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual('error', payload['status'])
+            self.assertFalse(payload['ready'])
+
+    def test_load_config_clamps_sherpa_settings(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg = Path(root) / 'tts.toml'
+            cfg.write_text('[sherpa]\nzh_sid = 999\nen_sid = -5\nworker_idle_seconds = 9999\n', encoding='utf-8')
+            loaded = tts.load_config(str(cfg))
+            self.assertEqual(200, loaded['sherpa']['zh_sid'])
+            self.assertEqual(0, loaded['sherpa']['en_sid'])
+            self.assertEqual(1800, loaded['sherpa']['worker_idle_seconds'])
+
+    def test_sherpa_success_logs_structured_metadata_without_raw_text(self):
+        with tempfile.TemporaryDirectory() as root:
+            logger = Mock()
+            secret = 'PRIVATE_SHERPA_UTTERANCE_123'
+            async def fake_sherpa(text, lang, out_path, **kwargs):
+                Path(out_path).write_bytes(b'RIFF' + b'x' * 80)
+                return True
+            async def run():
+                events, files = [asyncio.Event()], [None]
+                await tts.synthesize_one_segment(
+                    0, 'zh', secret, 'Microsoft Yaoyao', '+0%', '+0Hz', '+0%',
+                    str(Path(root) / 'winrt.wav'), 'auto', events, files,
+                    log_text=False, sherpa_zh_sid=47, sherpa_worker_idle_seconds=60,
+                )
+                return files[0]
+            with patch.object(tts, 'get_logger', return_value=logger), \
+                 patch.object(tts, 'synthesize_sherpa_segment', new=AsyncMock(side_effect=fake_sherpa)) as sherpa_mock:
+                result_path = asyncio.run(run())
+            self.assertTrue(result_path and result_path.endswith('.wav'))
+            self.assertEqual(47, sherpa_mock.call_args.kwargs['sid'])
+            self.assertEqual(60, sherpa_mock.call_args.kwargs['worker_idle_seconds'])
+            self.assertNotIn(secret, str(logger.method_calls))
+
+    def test_sherpa_worker_security_boundaries_and_idle_exit(self):
+        import threading
+        import time
+        import sherpa_worker as worker
+
+        class FakeAudio:
+            sample_rate = 24000
+            samples = [0.0] * 120
+
+        class FakeTts:
+            def generate(self, text, sid=0, speed=1.0):
+                return FakeAudio()
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            model_dir = base / 'model'; model_dir.mkdir()
+            cache_dir = base / 'cache'; cache_dir.mkdir()
+            state_file = base / 'worker.json'
+            t = threading.Thread(
+                target=worker.serve,
+                kwargs=dict(
+                    model_dir=model_dir,
+                    cache_dir=cache_dir,
+                    state_file=state_file,
+                    idle_seconds=1.2,
+                    tts_loader=lambda: FakeTts(),
+                    token='a' * 32,
+                ),
+                daemon=True,
+            )
+            t.start()
+            deadline = time.monotonic() + 3.0
+            while not state_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(state_file.exists())
+
+            # Bad token rejected.
+            bad = worker.handle_request(
+                {'op': 'ping', 'token': 'b' * 32},
+                expected_token='a' * 32,
+                cache_dir=cache_dir,
+                tts_loader=lambda: FakeTts(),
+                synth_lock=threading.Lock(),
+            )
+            self.assertEqual({'ok': False, 'error': 'unauthorized'}, bad[0])
+
+            # Output outside cache_dir rejected.
+            outside = base / 'evil.wav'
+            out_bad = worker.handle_request(
+                {'op': 'synth', 'token': 'a' * 32, 'text': 'hi', 'sid': 0, 'speed': 1.0, 'output': str(outside)},
+                expected_token='a' * 32,
+                cache_dir=cache_dir,
+                tts_loader=lambda: FakeTts(),
+                synth_lock=threading.Lock(),
+            )
+            self.assertEqual('output_out_of_scope', out_bad[0]['error'])
+            self.assertFalse(outside.exists())
+
+            # Valid ping + synth via real localhost socket.
+            self.assertTrue(tts._send_sherpa_worker_request(str(state_file), {'op': 'ping'})['ok'])
+            target_wav = cache_dir / 'ok.wav'
+            self.assertTrue(tts.try_sherpa_worker_synth(str(state_file), 'hello', 0, 1.0, str(target_wav)))
+            self.assertGreater(target_wav.stat().st_size, 44)
+
+            # Idle exit cleans up state file automatically.
+            t.join(timeout=3.5)
+            self.assertFalse(t.is_alive())
+            self.assertFalse(state_file.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

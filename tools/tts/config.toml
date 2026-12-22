@@ -64,3 +64,10 @@ concurrency = 1
 max_size_mb = 100
 # 缓存最大文件数
 max_files = 2000
+
+[sherpa]
+# Kokoro-82M 多语种说话人编号（中文默认 45，英文默认 0，范围 0-200）
+zh_sid = 45
+en_sid = 0
+# 离线神经语音常驻预热空闲超时秒数（0=禁用，每次进程内加载；建议 180 秒消除二次冷启动）
+worker_idle_seconds = 180

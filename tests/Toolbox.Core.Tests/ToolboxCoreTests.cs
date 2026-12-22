@@ -1614,6 +1614,55 @@ public sealed class ToolboxCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task TranslationEngine_WritesBoundedPrivacySafeRouteTraceFile()
+    {
+        string repo = Path.Combine(_tempRoot, "trace-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        File.WriteAllText(Path.Combine(transDir, "config.toml"), "engine = \"tencent\"\nfallback_without_credentials = true\n");
+
+        var handler = new StubHttpHandler(_ =>
+            new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("[[[\"你好\",\"hello\",null,null,10]],null,\"en\"]", Encoding.UTF8, "application/json")
+            });
+        using var http = new HttpClient(handler);
+        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: Path.Combine(_tempRoot, "empty-trace.dpapi"));
+
+        string tracePath = Path.Combine(_tempRoot, "route.trace");
+        string progressPath = Path.Combine(_tempRoot, "output.txt");
+        var outcome = await engine.TranslateWithProgressAsync(
+            "secret hello text",
+            "en",
+            "zh",
+            progressOutputFile: progressPath,
+            requestId: "req_trace_1",
+            traceFilePath: tracePath);
+
+        Assert.True(outcome.Ok);
+        Assert.Equal("google_gtx", outcome.Engine);
+        Assert.True(File.Exists(tracePath));
+        string trace = File.ReadAllText(tracePath, Encoding.UTF8);
+        Assert.Contains("version=1", trace);
+        Assert.Contains("request_id=req_trace_1", trace);
+        Assert.Contains("route_tencent=0,0,0,1,0,credentials", trace);
+        Assert.Matches(@"route_google_gtx=1,0,0,0,\d+,none", trace);
+        Assert.DoesNotContain("secret hello text", trace);
+        Assert.DoesNotContain("你好", trace);
+
+        // Colliding traceFilePath == progressOutputFile must not overwrite progressOutputFile.
+        File.WriteAllText(progressPath, "KEEP_ME");
+        await engine.TranslateWithProgressAsync(
+            "another text",
+            "en",
+            "zh",
+            progressOutputFile: progressPath,
+            requestId: "req_trace_2",
+            traceFilePath: progressPath);
+        Assert.Equal("KEEP_ME", File.ReadAllText(progressPath, Encoding.UTF8));
+    }
+
+    [Fact]
     public async Task ToolboxRpc_ConcurrentCallsAndNewRoutes()
     {
         string repo = Path.Combine(_tempRoot, "rpc-concurrent-repo");

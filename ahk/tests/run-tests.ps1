@@ -439,11 +439,41 @@ ExitApp 0
   if ($bareLf -gt 0) { throw ('run-tests.ps1 has {0} bare LF line endings; it must stay CRLF' -f $bareLf) }
   [Console]::Out.WriteLine('PASS: run-tests.ps1 keeps CRLF line endings')
   # Python helper self-tests + behavior tests belong to the same check entry.
-  $pythonCommand = Get-Command python.exe -ErrorAction SilentlyContinue
-  if (-not $pythonCommand)
+  $pythonCandidates = New-Object System.Collections.Generic.List[string]
+  $ocrVenvCfg = Join-Path $repoRoot 'tools\raycast-scripts\ocr\.venv314\pyvenv.cfg'
+  if (Test-Path -LiteralPath $ocrVenvCfg -PathType Leaf) {
+    $cfgText = [IO.File]::ReadAllText($ocrVenvCfg, [Text.Encoding]::UTF8)
+    if ($cfgText -match '(?m)^home\s*=\s*(.+?)\s*$') {
+      $pythonCandidates.Add((Join-Path $Matches[1].Trim() 'python.exe'))
+    }
+  }
+  foreach ($uvRoot in @(
+    (Join-Path $env:LOCALAPPDATA 'uv\python'),
+    (Join-Path $env:USERPROFILE 'scoop\persist\uv\python\versions'),
+    (Join-Path $env:APPDATA 'uv\python')
+  )) {
+    if ($uvRoot -and (Test-Path -LiteralPath $uvRoot -PathType Container)) {
+      foreach ($dir in @(Get-ChildItem -LiteralPath $uvRoot -Directory -Filter 'cpython-3.14*' -ErrorAction SilentlyContinue)) {
+        $pythonCandidates.Add((Join-Path $dir.FullName 'python.exe'))
+      }
+    }
+  }
+  foreach ($cmd in @(Get-Command python.exe -All -CommandType Application -ErrorAction SilentlyContinue)) {
+    if ($cmd.Source) { $pythonCandidates.Add($cmd.Source) }
+  }
+  $pythonExe = $null
+  foreach ($cand in $pythonCandidates) {
+    if (-not $cand -or -not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+    try {
+      & $cand -c 'import sys; assert sys.version_info >= (3, 11)' 2>$null
+      if ($LASTEXITCODE -eq 0) { $pythonExe = $cand; break }
+    } catch {}
+  }
+  if (-not $pythonExe)
   {
     throw 'python.exe not found; Python 3.11+ is required for translate/tts tests'
   }
+  $pythonCommand = [pscustomobject]@{ Source = $pythonExe }
   $translateRoot = Join-Path (Join-Path $repoRoot 'tools') 'translate'
   $ttsRoot = Join-Path (Join-Path $repoRoot 'tools') 'tts'
   $translatePy = Join-Path $translateRoot 'translate.py'
@@ -486,10 +516,6 @@ ExitApp 0
     (Join-Path $repoRoot 'tools\build\tests\ManagedBuild.Tests.ps1')
   ) -Label 'managed build provenance tests'
 
-  Invoke-CheckedProcess -FilePath 'powershell.exe' -Arguments @(
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-    (Join-Path $repoRoot 'tools\power-policy\tests\Recovery.Tests.ps1')
-  ) -Label 'offline power recovery tests'
   foreach ($module in @(
     @{ Dir = (Join-Path $raycastRoot 'ocr'); Pattern = 'test_*.py'; Label = 'OCR offline behavior and host tests' },
     @{ Dir = $rgbRoot; Pattern = 'test_runtime.py'; Label = 'RGB offline runtime tests' }

@@ -195,7 +195,7 @@ def main() -> int:
         status = check_models(args.model_dir)
         print(json.dumps(status, ensure_ascii=False))
         return 0 if status['ready'] else 1
-    except (OSError, ValueError, tarfile.TarError) as error:
+    except (OSError, ValueError, EOFError, tarfile.TarError) as error:
         print(json.dumps({'status': 'error', 'ready': False, 'error': str(error) or type(error).__name__}, ensure_ascii=False))
         return 1
 

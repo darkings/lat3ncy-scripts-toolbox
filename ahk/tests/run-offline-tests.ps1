@@ -27,9 +27,40 @@ foreach($relative in @(
     & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo $relative)
     if($LASTEXITCODE -ne 0){throw "Offline PowerShell test failed: $relative"}
 }
-$python=(Get-Command python.exe -ErrorAction Stop).Source
-& $python -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ required"'
-if($LASTEXITCODE -ne 0){throw 'Python 3.11+ required'}
+function Resolve-ToolboxTestPython {
+    param([string]$RepoRoot)
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $venvCfg = Join-Path $RepoRoot 'tools\raycast-scripts\ocr\.venv314\pyvenv.cfg'
+    if (Test-Path -LiteralPath $venvCfg -PathType Leaf) {
+        $cfgText = [IO.File]::ReadAllText($venvCfg, [Text.Encoding]::UTF8)
+        if ($cfgText -match '(?m)^home\s*=\s*(.+?)\s*$') {
+            $candidates.Add((Join-Path $Matches[1].Trim() 'python.exe'))
+        }
+    }
+    foreach ($uvRoot in @(
+        (Join-Path $env:LOCALAPPDATA 'uv\python'),
+        (Join-Path $env:USERPROFILE 'scoop\persist\uv\python\versions'),
+        (Join-Path $env:APPDATA 'uv\python')
+    )) {
+        if ($uvRoot -and (Test-Path -LiteralPath $uvRoot -PathType Container)) {
+            foreach ($dir in @(Get-ChildItem -LiteralPath $uvRoot -Directory -Filter 'cpython-3.14*' -ErrorAction SilentlyContinue)) {
+                $candidates.Add((Join-Path $dir.FullName 'python.exe'))
+            }
+        }
+    }
+    foreach ($cmd in @(Get-Command python.exe -All -CommandType Application -ErrorAction SilentlyContinue)) {
+        if ($cmd.Source) { $candidates.Add($cmd.Source) }
+    }
+    foreach ($cand in $candidates) {
+        if (-not $cand -or -not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+        try {
+            & $cand -c 'import sys; assert sys.version_info >= (3, 11)' 2>$null
+            if ($LASTEXITCODE -eq 0) { return $cand }
+        } catch {}
+    }
+    throw 'Python 3.11+ required'
+}
+$python=Resolve-ToolboxTestPython -RepoRoot $repo
 foreach($relative in @('tools\translate','tools\tts','tools\raycast-scripts\ocr','tools\rgb','tools\validation')){
     & $python -S -m unittest discover -s (Join-Path $repo $relative) -p 'test_*.py' -v
     if($LASTEXITCODE -ne 0){throw "Offline Python tests failed: $relative"}

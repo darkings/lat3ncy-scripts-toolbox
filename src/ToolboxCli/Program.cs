@@ -293,7 +293,15 @@ internal static class Program
         string? requestId = GetOption(args, "--request-id");
         string? resumeFile = GetOption(args, "--resume-file");
         string? traceFile = GetOption(args, "--trace-file");
-        _ = traceFile; // reserved for future route trace parity
+        if (!string.IsNullOrWhiteSpace(traceFile) && !string.IsNullOrWhiteSpace(inputFile))
+        {
+            try
+            {
+                if (string.Equals(Path.GetFullPath(traceFile), Path.GetFullPath(inputFile), StringComparison.OrdinalIgnoreCase))
+                    traceFile = null;
+            }
+            catch { traceFile = null; }
+        }
         _ = GetOption(args, "--config"); // accepted for CLI compatibility with translate.py
 
         string effectiveText = text ?? "";
@@ -322,8 +330,8 @@ internal static class Program
         if (outcome == null)
         {
             var engine = new TranslationEngine(repo);
-            outcome = !string.IsNullOrWhiteSpace(resumeFile) || !string.IsNullOrWhiteSpace(requestId) || effectiveText.Length > 1800
-                ? await engine.TranslateWithProgressAsync(effectiveText, src, tgt, resumeFile, outputFile, requestId)
+            outcome = !string.IsNullOrWhiteSpace(resumeFile) || !string.IsNullOrWhiteSpace(requestId) || !string.IsNullOrWhiteSpace(traceFile) || effectiveText.Length > 1800
+                ? await engine.TranslateWithProgressAsync(effectiveText, src, tgt, resumeFile, outputFile, requestId, traceFilePath: traceFile)
                 : await engine.TranslateAsync(effectiveText, src, tgt);
         }
 

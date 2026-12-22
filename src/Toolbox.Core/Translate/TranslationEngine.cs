@@ -28,6 +28,127 @@ public sealed record TranslationOutcome(
 public sealed record AiPromptPreset(string Id, string Label, string SystemPrompt);
 
 /// <summary>
+/// Bounded, text-free per-engine route summary compatible with tools/translate/engine_trace.py.
+/// </summary>
+public sealed partial class TranslationRouteTrace
+{
+    private static readonly string[] EngineOrder = ["tencent", "aliyun", "openai", "ollama", "google_gtx", "mymemory"];
+    private static readonly HashSet<string> AllowedOutcomes = ["ok", "failed", "cached", "skipped"];
+    private static readonly HashSet<string> AllowedKinds = ["none", "credentials", "cooldown", "auth", "timeout", "tls", "http", "network", "response", "too_long", "internal"];
+
+    private sealed class RouteStats
+    {
+        public int Calls;
+        public int Failed;
+        public int Cached;
+        public int Skipped;
+        public long ElapsedMs;
+        public string Kind = "none";
+    }
+
+    private readonly string _path;
+    private readonly string _requestId;
+    private readonly Dictionary<string, RouteStats> _routes = new(StringComparer.Ordinal);
+
+    public TranslationRouteTrace(string path, string requestId)
+    {
+        if (string.IsNullOrWhiteSpace(requestId) || !RequestIdRegex().IsMatch(requestId))
+            throw new ArgumentException("invalid_request_id", nameof(requestId));
+        _path = path;
+        _requestId = requestId;
+    }
+
+    public static string NormalizeEngine(string engine) => engine.Trim().ToLowerInvariant() switch
+    {
+        "google" => "google_gtx",
+        "llm" => "openai",
+        var other => other
+    };
+
+    public static string ClassifyFailureKind(Exception error)
+    {
+        var seen = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        Exception? cur = error;
+        for (int i = 0; i < 8 && cur != null && seen.Add(cur); i++)
+        {
+            if (cur is TimeoutException or OperationCanceledException)
+                return "timeout";
+            if (cur is System.Security.Authentication.AuthenticationException)
+                return "tls";
+            if (cur is HttpRequestException hre)
+                return hre.StatusCode.HasValue ? "http" : "network";
+            if (cur is IOException or System.Net.Sockets.SocketException)
+                return "network";
+            cur = cur.InnerException;
+        }
+        return error is JsonException or FormatException or InvalidOperationException ? "response" : "internal";
+    }
+
+    public void Record(string engine, string outcome, long elapsedMs = 0, string kind = "none")
+    {
+        string norm = NormalizeEngine(engine);
+        if (!EngineOrder.Contains(norm, StringComparer.Ordinal) || !AllowedOutcomes.Contains(outcome) || !AllowedKinds.Contains(kind))
+            return;
+
+        if (!_routes.TryGetValue(norm, out var stats))
+        {
+            stats = new RouteStats();
+            _routes[norm] = stats;
+        }
+
+        if (outcome is "ok" or "failed")
+        {
+            stats.Calls = Math.Min(200, stats.Calls + 1);
+            stats.ElapsedMs = Math.Min(7_200_000, stats.ElapsedMs + Math.Clamp(elapsedMs, 0, 7_200_000));
+            if (outcome == "failed")
+                stats.Failed = Math.Min(stats.Calls, stats.Failed + 1);
+        }
+        else if (outcome == "cached")
+        {
+            stats.Cached = Math.Min(200, stats.Cached + 1);
+        }
+        else
+        {
+            stats.Skipped = Math.Min(200, stats.Skipped + 1);
+        }
+
+        if (kind != "none" && (outcome == "failed" || stats.Failed == 0))
+            stats.Kind = kind;
+
+        WriteAtomic();
+    }
+
+    private void WriteAtomic()
+    {
+        var sb = new StringBuilder();
+        sb.Append("version=1\nrequest_id=").Append(_requestId).Append('\n');
+        foreach (string engine in EngineOrder)
+        {
+            if (!_routes.TryGetValue(engine, out var s))
+                continue;
+            sb.Append("route_").Append(engine).Append('=')
+              .Append(s.Calls).Append(',')
+              .Append(s.Failed).Append(',')
+              .Append(s.Cached).Append(',')
+              .Append(s.Skipped).Append(',')
+              .Append(s.ElapsedMs).Append(',')
+              .Append(s.Kind).Append('\n');
+        }
+        try
+        {
+            AtomicFile.WriteTextAtomic(_path, sb.ToString());
+        }
+        catch
+        {
+            // A diagnostic write failure must never fail a usable translation.
+        }
+    }
+
+    [GeneratedRegex(@"^[A-Za-z0-9_-]{1,64}$")]
+    private static partial Regex RequestIdRegex();
+}
+
+/// <summary>
 /// Native .NET 10 HTTP/2 pooled translation engine with zero cold-start latency.
 /// Supports Tencent Cloud (TC3-HMAC-SHA256), Google GTX, and OpenAI-Compatible / local Ollama (TranslateGemma).
 /// Reads secrets from DPAPI CredentialStore or env vars (never from plaintext Git-tracked TOML).
@@ -390,10 +511,13 @@ public sealed partial class TranslationEngine
         string? resumeFilePath = null,
         string? progressOutputFile = null,
         string? requestId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? traceFilePath = null)
     {
         if (!ControlsStore.IsModuleEnabled(_repoRoot, "translate", defaultWhenMissing: true))
             return new TranslationOutcome(false, "", "none", "auto", "auto", false, "disabled", "翻译已在工具箱设置中关闭", TotalSegments: 1, CompletedSegments: 0, FailedSegments: 1);
+
+        TranslationRouteTrace? trace = CreateRouteTrace(traceFilePath, requestId, resumeFilePath, progressOutputFile);
 
         string trimmed = text?.Trim() ?? "";
         if (string.IsNullOrEmpty(trimmed))
@@ -457,7 +581,7 @@ public sealed partial class TranslationEngine
                     }
 
                     var segOutcome = await TranslateSingleAsync(
-                        segText, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct);
+                        segText, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct, trace);
                     if (!segOutcome.Ok)
                     {
                         failed++;
@@ -553,7 +677,28 @@ public sealed partial class TranslationEngine
         }
 
         return await TranslateSingleAsync(
-            trimmed, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct);
+            trimmed, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct, trace);
+    }
+
+    private TranslationRouteTrace? CreateRouteTrace(string? traceFilePath, string? requestId, string? resumeFilePath, string? progressOutputFile)
+    {
+        if (string.IsNullOrWhiteSpace(traceFilePath) || string.IsNullOrWhiteSpace(requestId))
+            return null;
+        try
+        {
+            string fullTrace = Path.GetFullPath(traceFilePath);
+            string[] reserved = [ConfigPath, resumeFilePath ?? "", progressOutputFile ?? ""];
+            foreach (string res in reserved)
+            {
+                if (!string.IsNullOrWhiteSpace(res) && string.Equals(fullTrace, Path.GetFullPath(res), StringComparison.OrdinalIgnoreCase))
+                    return null;
+            }
+            return new TranslationRouteTrace(fullTrace, requestId);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string NormalizeAhkErrorCode(string? code) => code switch
@@ -633,7 +778,8 @@ public sealed partial class TranslationEngine
         double timeoutSec,
         int maxCacheFiles,
         TomlDocumentStore.TomlDocument cfg,
-        CancellationToken ct)
+        CancellationToken ct,
+        TranslationRouteTrace? trace = null)
     {
         var chain = BuildEngineChain(primary, cfg);
         string? lastError = null;
@@ -642,7 +788,10 @@ public sealed partial class TranslationEngine
         foreach (string engine in chain)
         {
             if (TryReadCache(engine, src, tgt, trimmed, out string cached))
+            {
+                trace?.Record(engine, "cached");
                 return new TranslationOutcome(true, cached, engine, src, tgt, true, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null, FallbackReason: engine != primary ? fallbackReason : null);
+            }
 
             string? cooldownFp = fallbackOnAuth ? ComputeAuthCooldownFingerprint(engine, cfg) : null;
             if (cooldownFp != null && IsAuthCooldownActive(cooldownFp))
@@ -650,12 +799,14 @@ public sealed partial class TranslationEngine
                 lastError = "auth_cooldown";
                 fallbackFrom ??= engine;
                 fallbackReason ??= "auth";
+                trace?.Record(engine, "skipped", 0, "cooldown");
                 _logger.Warn($"engine={engine} skipped due to auth_cooldown");
                 continue;
             }
 
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             reqCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 string translated = engine switch
@@ -666,6 +817,8 @@ public sealed partial class TranslationEngine
                     "openai" or "llm" or "ollama" => await TranslateOpenAiCompatibleAsync(trimmed, src, tgt, cfg, reqCts.Token),
                     _ => throw new InvalidOperationException($"unsupported_engine:{engine}")
                 };
+                sw.Stop();
+                trace?.Record(engine, "ok", sw.ElapsedMilliseconds);
 
                 if (cooldownFp != null)
                     ClearAuthCooldown(cooldownFp);
@@ -674,6 +827,8 @@ public sealed partial class TranslationEngine
             }
             catch (MissingCredentialsException)
             {
+                sw.Stop();
+                trace?.Record(engine, "skipped", 0, "credentials");
                 if (!fallbackWithoutCreds)
                     return new TranslationOutcome(false, "", engine, src, tgt, false, "credentials_missing", "翻译服务尚未配置密钥");
                 lastError = "credentials_missing";
@@ -683,6 +838,8 @@ public sealed partial class TranslationEngine
             }
             catch (AuthFailedException)
             {
+                sw.Stop();
+                trace?.Record(engine, "failed", sw.ElapsedMilliseconds, "auth");
                 if (!fallbackOnAuth)
                     return new TranslationOutcome(false, "", engine, src, tgt, false, "auth_failed", "翻译密钥无效或鉴权失败");
                 if (cooldownFp != null)
@@ -694,6 +851,8 @@ public sealed partial class TranslationEngine
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                sw.Stop();
+                trace?.Record(engine, "failed", sw.ElapsedMilliseconds, "timeout");
                 lastError = "timeout";
                 fallbackFrom ??= engine;
                 fallbackReason ??= "timeout";
@@ -701,6 +860,8 @@ public sealed partial class TranslationEngine
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                sw.Stop();
+                trace?.Record(engine, "failed", sw.ElapsedMilliseconds, TranslationRouteTrace.ClassifyFailureKind(ex));
                 lastError = ex.GetType().Name;
                 fallbackFrom ??= engine;
                 fallbackReason ??= "network";

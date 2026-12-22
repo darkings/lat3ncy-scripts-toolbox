@@ -18,9 +18,11 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import uuid
@@ -347,6 +349,11 @@ def load_config(config_path: str | None = None) -> dict:
             "max_size_mb": 100,
             "max_files": 2000,
         },
+        "sherpa": {
+            "zh_sid": 45,
+            "en_sid": 0,
+            "worker_idle_seconds": 180,
+        },
     }
 
     if config_path is None:
@@ -359,10 +366,14 @@ def load_config(config_path: str | None = None) -> dict:
                 loaded = tomllib.load(f)
             if isinstance(loaded, dict):
                 cache = dict(default_config["cache"])
+                sherpa = dict(default_config["sherpa"])
                 default_config.update(loaded)
                 if isinstance(default_config.get("cache"), dict):
                     cache.update(default_config["cache"])
                 default_config["cache"] = cache
+                if isinstance(default_config.get("sherpa"), dict):
+                    sherpa.update(default_config["sherpa"])
+                default_config["sherpa"] = sherpa
         except Exception as e:
             log_error(get_logger(), "加载配置文件失败，使用默认配置", e)
 
@@ -386,6 +397,20 @@ def load_config(config_path: str | None = None) -> dict:
         cache_cfg.get("max_files", 2000), 2000, 1, 100000, "cache.max_files"
     )
     default_config["cache"] = cache_cfg
+
+    sherpa_cfg = default_config.get("sherpa", {})
+    if not isinstance(sherpa_cfg, dict):
+        sherpa_cfg = {"zh_sid": 45, "en_sid": 0, "worker_idle_seconds": 180}
+    sherpa_cfg["zh_sid"] = _clamp_int(
+        sherpa_cfg.get("zh_sid", 45), 45, 0, 200, "sherpa.zh_sid"
+    )
+    sherpa_cfg["en_sid"] = _clamp_int(
+        sherpa_cfg.get("en_sid", 0), 0, 0, 200, "sherpa.en_sid"
+    )
+    sherpa_cfg["worker_idle_seconds"] = _clamp_int(
+        sherpa_cfg.get("worker_idle_seconds", 180), 180, 0, 1800, "sherpa.worker_idle_seconds"
+    )
+    default_config["sherpa"] = sherpa_cfg
 
     log_text_value = default_config.get("log_text", False)
     if not isinstance(log_text_value, bool):
@@ -693,6 +718,9 @@ async def synthesize_one_segment(
     log_text: bool = False,
     timeout_seconds: float = SYNTHESIS_TIMEOUT_SECONDS,
     errors: list[str | None] | None = None,
+    sherpa_zh_sid: int = 45,
+    sherpa_en_sid: int = 0,
+    sherpa_worker_idle_seconds: int = 0,
 ) -> None:
     logger = get_logger()
     started = time.perf_counter()
@@ -718,14 +746,25 @@ async def synthesize_one_segment(
 
         # 优先尝试离线神经语音 sherpa-onnx (Kokoro-82M / Piper)（当已安装模型时自动启用）。
         sherpa_ok = False
+        sherpa_cached = False
         if engine in ("auto", "sherpa"):
-            sherpa_key = compute_cache_key(seg_text, "sherpa-v1:" + lang + ":" + voice, rate, pitch, volume)
+            sherpa_sid = sherpa_zh_sid if lang == "zh" else sherpa_en_sid
+            sherpa_key = compute_cache_key(seg_text, f"sherpa-v2:{lang}:{sherpa_sid}", rate, pitch, volume)
             sherpa_path = os.path.join(os.path.dirname(cache_path), sherpa_key + ".wav")
             if os.path.isfile(sherpa_path) and os.path.getsize(sherpa_path) > 44:
                 resolved_path = sherpa_path
                 sherpa_ok = True
+                sherpa_cached = True
             else:
-                sherpa_ok = await synthesize_sherpa_segment(seg_text, lang, sherpa_path, rate=rate, log_text=log_text)
+                sherpa_ok = await synthesize_sherpa_segment(
+                    seg_text,
+                    lang,
+                    sherpa_path,
+                    rate=rate,
+                    log_text=log_text,
+                    sid=sherpa_sid,
+                    worker_idle_seconds=sherpa_worker_idle_seconds,
+                )
                 if sherpa_ok:
                     resolved_path = sherpa_path
             if sherpa_ok:
@@ -734,10 +773,9 @@ async def synthesize_one_segment(
                     logger,
                     idx,
                     lang,
-                    seg_text,
-                    cached=False,
-                    engine_label="本地 Sherpa-ONNX",
-                    voice=voice or "kokoro",
+                    "cache_hit" if sherpa_cached else "synthesized",
+                    text=seg_text,
+                    voice=f"kokoro:{sherpa_sid}",
                     duration_ms=(time.perf_counter() - started) * 1000,
                     log_text=log_text,
                 )
@@ -876,32 +914,107 @@ def sherpa_model_status(model_dir: str | None = None) -> dict:
     }
 
 
-async def synthesize_sherpa_segment(
-    seg_text: str,
-    lang: str,
-    cache_path: str,
-    *,
-    rate: str = "+0%",
-    log_text: bool = False,
-) -> bool:
-    """使用离线神经语音 sherpa-onnx（Kokoro-82M 多语种或 Piper）合成 WAV。未安装模型时静默返回 False 回退。"""
-    status = sherpa_model_status()
-    if not status["ready"]:
-        return False
-    model_dir = status["model_dir"]
-    kokoro_model = status["model_file"]
-    voices_bin = os.path.join(model_dir, "voices.bin")
-    tokens_txt = os.path.join(model_dir, "tokens.txt")
+_SHERPA_TTS_CACHE: tuple[str, Any] | None = None
+_SHERPA_TTS_LOCK = threading.Lock()
 
+
+def sherpa_worker_state_path(model_dir: str | None = None) -> str:
+    """计算本仓库专属的 sherpa_worker 状态发现文件路径。"""
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    key = hashlib.sha256(os.path.abspath(model_dir or os.path.dirname(__file__)).lower().encode("utf-8")).hexdigest()[:16]
+    return os.path.join(base, "lat3ncy-toolbox", f"sherpa-worker-{key}.json")
+
+
+def _send_sherpa_worker_request(state_file: str, payload: dict, connect_timeout: float = 0.15, read_timeout: float = 15.0) -> dict | None:
     try:
+        if not os.path.isfile(state_file):
+            return None
+        with open(state_file, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        port = int(state["port"])
+        token = str(state["token"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    req = dict(payload)
+    req["token"] = token
+    body = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=connect_timeout) as sock:
+            sock.settimeout(read_timeout)
+            sock.sendall(body)
+            data = bytearray()
+            while len(data) < 65536:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                nl = chunk.find(b"\n")
+                if nl >= 0:
+                    data.extend(chunk[:nl])
+                    break
+                data.extend(chunk)
+        if not data:
+            return None
+        resp = json.loads(data.decode("utf-8"))
+        return resp if isinstance(resp, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def try_sherpa_worker_synth(state_file: str, seg_text: str, sid: int, speed: float, cache_path: str, timeout: float = 15.0) -> bool:
+    resp = _send_sherpa_worker_request(
+        state_file,
+        {"op": "synth", "text": seg_text, "sid": int(sid), "speed": float(speed), "output": os.path.abspath(cache_path)},
+        read_timeout=timeout,
+    )
+    return bool(resp and resp.get("ok") and os.path.isfile(cache_path) and os.path.getsize(cache_path) > 44)
+
+
+def shutdown_sherpa_worker(state_file: str) -> bool:
+    resp = _send_sherpa_worker_request(state_file, {"op": "shutdown"}, read_timeout=3.0)
+    return bool(resp and resp.get("ok"))
+
+
+def spawn_sherpa_worker(model_dir: str, cache_dir: str, state_file: str, idle_seconds: int) -> None:
+    if idle_seconds <= 0:
+        return
+    if _send_sherpa_worker_request(state_file, {"op": "ping"}, read_timeout=1.0):
+        return
+    worker_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sherpa_worker.py")
+    if not os.path.isfile(worker_py):
+        return
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
+    try:
+        subprocess.Popen(
+            [
+                sys.executable,
+                worker_py,
+                "--model-dir", os.path.abspath(model_dir),
+                "--cache-dir", os.path.abspath(cache_dir),
+                "--state-file", os.path.abspath(state_file),
+                "--idle-seconds", str(int(idle_seconds)),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=creationflags,
+        )
+    except OSError:
+        pass
+
+
+def get_or_load_sherpa_tts(model_dir: str, kokoro_model: str):
+    global _SHERPA_TTS_CACHE
+    with _SHERPA_TTS_LOCK:
+        if _SHERPA_TTS_CACHE is not None and _SHERPA_TTS_CACHE[0] == kokoro_model:
+            return _SHERPA_TTS_CACHE[1]
         import sherpa_onnx  # type: ignore[import-not-found]
-        import wave
-    except ImportError:
-        return False
 
-    logger = get_logger()
-    temp_file = unique_temp_path(cache_path, ".wav")
-    try:
+        voices_bin = os.path.join(model_dir, "voices.bin")
+        tokens_txt = os.path.join(model_dir, "tokens.txt")
         data_dir = os.path.join(model_dir, "espeak-ng-data")
         dict_dir = os.path.join(model_dir, "dict")
         lexicon_parts = [
@@ -924,8 +1037,47 @@ async def synthesize_sherpa_segment(
             )
         )
         tts = sherpa_onnx.OfflineTts(tts_cfg)
-        sid = 45 if lang == "zh" else 0  # Kokoro-multi-lang default Mandarin / US English speaker
-        audio = await asyncio.to_thread(tts.generate, seg_text, sid=sid, speed=parse_sherpa_speed(rate))
+        _SHERPA_TTS_CACHE = (kokoro_model, tts)
+        return tts
+
+
+async def synthesize_sherpa_segment(
+    seg_text: str,
+    lang: str,
+    cache_path: str,
+    *,
+    rate: str = "+0%",
+    log_text: bool = False,
+    sid: int | None = None,
+    worker_idle_seconds: int = 0,
+    model_dir_override: str | None = None,
+    state_file_override: str | None = None,
+) -> bool:
+    """使用离线神经语音 sherpa-onnx（Kokoro-82M）合成 WAV。未安装模型时静默返回 False 回退。"""
+    status = sherpa_model_status(model_dir_override)
+    if not status["ready"]:
+        return False
+    model_dir = status["model_dir"]
+    kokoro_model = status["model_file"]
+    chosen_sid = sid if sid is not None else (45 if lang == "zh" else 0)
+    speed = parse_sherpa_speed(rate)
+    state_file = state_file_override or sherpa_worker_state_path(model_dir)
+
+    if worker_idle_seconds > 0:
+        if await asyncio.to_thread(try_sherpa_worker_synth, state_file, seg_text, chosen_sid, speed, cache_path):
+            return True
+
+    try:
+        import sherpa_onnx  # noqa: F401  # type: ignore[import-not-found]
+        import wave
+    except ImportError:
+        return False
+
+    logger = get_logger()
+    temp_file = unique_temp_path(cache_path, ".wav")
+    try:
+        tts = await asyncio.to_thread(get_or_load_sherpa_tts, model_dir, kokoro_model)
+        audio = await asyncio.to_thread(tts.generate, seg_text, sid=chosen_sid, speed=speed)
         if not audio.samples:
             return False
         pcm = bytearray()
@@ -943,6 +1095,8 @@ async def synthesize_sherpa_segment(
         except PermissionError:
             if not (os.path.isfile(cache_path) and os.path.getsize(cache_path) > 44):
                 raise
+        if worker_idle_seconds > 0:
+            spawn_sherpa_worker(model_dir, os.path.dirname(os.path.abspath(cache_path)), state_file, worker_idle_seconds)
         return True
     except Exception as e:
         log_error(logger, "Sherpa-ONNX 本地合成异常", e, text=seg_text, log_text=log_text)
@@ -1086,6 +1240,10 @@ async def run_pipeline(args) -> None:
     cache_settings = config.get("cache", {})
     max_size_mb = cache_settings.get("max_size_mb", 100)
     max_files = cache_settings.get("max_files", 2000)
+    sherpa_settings = config.get("sherpa", {})
+    sherpa_zh_sid = int(sherpa_settings.get("zh_sid", 45))
+    sherpa_en_sid = int(sherpa_settings.get("en_sid", 0))
+    sherpa_worker_idle_seconds = int(sherpa_settings.get("worker_idle_seconds", 180))
 
     cache_dir = get_default_cache_dir()
     segments = split_by_language(input_text)
@@ -1144,6 +1302,9 @@ async def run_pipeline(args) -> None:
                     log_text=log_text,
                     timeout_seconds=args.synthesis_timeout,
                     errors=errors,
+                    sherpa_zh_sid=sherpa_zh_sid,
+                    sherpa_en_sid=sherpa_en_sid,
+                    sherpa_worker_idle_seconds=sherpa_worker_idle_seconds,
                 )
             )
         )

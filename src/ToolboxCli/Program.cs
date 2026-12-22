@@ -216,6 +216,36 @@ internal static class Program
                 Console.WriteLine($"ERROR|{r.Error}");
                 return 1;
             }
+            case "reload":
+            {
+                bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+                if (!noRpc)
+                {
+                    var (connected, rpcJson) = ToolboxRpcClient.TryCallPayload(
+                        repo,
+                        new { cmd = "theme-reload" },
+                        connectTimeoutMs: 250,
+                        readTimeoutMs: 15000);
+                    if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+                    {
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(rpcJson);
+                            bool rpcOk = doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                            if (rpcOk)
+                            {
+                                bool hosted = doc.RootElement.TryGetProperty("hosted", out var hEl) && hEl.ValueKind == JsonValueKind.True;
+                                Console.WriteLine($"OK|theme-reload|hosted={hosted}");
+                                return 0;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                var r = await engine.ReconcileCurrentAsync(force: false);
+                Console.WriteLine($"OK|theme-reload|fallback|mode={r.Mode}");
+                return 0;
+            }
             case "status":
             {
                 var (today, tomorrow) = await engine.ComputeSchedulePairAsync(DateTimeOffset.Now);

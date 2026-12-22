@@ -51,10 +51,10 @@ def validate(values: object) -> dict:
         raise PreferenceError("invalid_section")
     result = {}
     enums = {
-        ("translate", "engine"): {"tencent", "aliyun", "google_gtx", "mymemory"},
+        ("translate", "engine"): {"tencent", "aliyun", "google_gtx", "mymemory", "openai", "ollama"},
         ("translate", "source_language"): {"auto", "zh", "en"},
         ("translate", "target_language"): {"auto", "zh", "en"},
-        ("tts", "engine"): {"auto", "winrt", "edge"},
+        ("tts", "engine"): {"auto", "sherpa", "winrt", "edge"},
     }
     for section, fields in values.items():
         if not isinstance(fields, dict) or any(key not in DEFAULTS[section] for key in fields):

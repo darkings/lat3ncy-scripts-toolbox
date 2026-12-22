@@ -42,21 +42,36 @@ try {
             $failureReason='operation_failed'
             switch ($action) {
                 power {
-                    Stop-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction SilentlyContinue
-                    Start-Sleep -Milliseconds 300
-                    Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
+                    $hotReloaded = $false
+                    $statusPath = Join-Path (Join-Path $env:LOCALAPPDATA 'lat3ncy-toolbox') 'power-policy-status.json'
+                    if (Test-Path -LiteralPath $statusPath) {
+                        $normRepo = [IO.Path]::GetFullPath($repo).TrimEnd('\', '/').ToLowerInvariant()
+                        for ($i = 0; $i -lt 20; $i++) {
+                            try {
+                                $st = Read-SettingsReloadJson $statusPath
+                                $stRepo = if ($st.repoRoot) { [IO.Path]::GetFullPath([string]$st.repoRoot).TrimEnd('\', '/').ToLowerInvariant() } else { '' }
+                                $stTime = [DateTimeOffset]::Parse([string]$st.updatedUtc)
+                                $alive = $st.pid -and ($null -ne (Get-Process -Id ([int]$st.pid) -ErrorAction SilentlyContinue))
+                                $fresh = ([DateTimeOffset]::UtcNow - $stTime).TotalSeconds -lt 30
+                                if ($alive -and $fresh -and $stRepo -eq $normRepo -and [string]$st.configHash -ceq $hash) {
+                                    $hotReloaded = $true
+                                    break
+                                }
+                            } catch { }
+                            Start-Sleep -Milliseconds 250
+                        }
+                    }
+                    if (-not $hotReloaded) {
+                        Stop-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction SilentlyContinue
+                        Start-Sleep -Milliseconds 300
+                        Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
+                    }
                 }
                 theme {
-                    $failureReason='ownership'
-                    $themeRoot = Join-Path $repo 'tools\theme-scheduler'
-                    $scripts = @{'Theme-Light'='Set-Theme-Light.ps1';'Theme-Dark'='Set-Theme-Dark.ps1';'Theme-Schedule-Update'='Update-ThemeSchedule.ps1';'Theme-Apply-Now'='Apply-ThemeNow.ps1';'Theme-Apply-Cursors'='Apply-CursorsNow.ps1'}
-                    foreach ($name in $scripts.Keys) {
-                        # Settings only updates an installed, owned schedule.
-                        $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
-                        Assert-SettingsTaskOwner $task (Join-Path $themeRoot $scripts[$name])
-                    }
-                    $failureReason='operation_failed'
-                    & (Join-Path $themeRoot 'Update-ThemeSchedule.ps1') -Strict | Out-Null
+                    $cli = Join-Path $repo 'out\toolbox-cli.exe'
+                    if (-not (Test-Path -LiteralPath $cli)) { throw 'reload-cli-missing' }
+                    & $cli theme reload --repo $repo | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw 'reload-theme-failed' }
                 }
                 rgb {
                     . (Join-Path $repo 'tools\rgb\RgbRuntime.ps1')

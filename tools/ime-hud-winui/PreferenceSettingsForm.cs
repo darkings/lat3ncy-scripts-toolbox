@@ -37,7 +37,7 @@ internal sealed class PreferenceSettingsForm
         }
         if (section == "translate")
         {
-            Add("engine", "首选翻译引擎", "string", new[] { "tencent", "google_gtx", "aliyun", "mymemory" });
+            Add("engine", "首选翻译引擎", "string", new[] { "tencent", "google_gtx", "aliyun", "mymemory", "openai", "ollama" });
             Add("source_language", "原文语言", "string", new[] { "auto", "zh", "en" });
             Add("target_language", "目标语言", "string", new[] { "auto", "zh", "en" });
             Add("fallback_without_credentials", "未配置密钥时使用 Google 保底", "bool");
@@ -46,7 +46,7 @@ internal sealed class PreferenceSettingsForm
         }
         else
         {
-            Add("engine", "朗读方式", "string", new[] { "auto", "winrt", "edge" });
+            Add("engine", "朗读方式", "string", new[] { "auto", "sherpa", "winrt", "edge" });
             Add("zh_voice", "中文音色", "string"); Add("en_voice", "英文音色", "string");
             Add("rate", "语速（%）", "int", min: -90, max: 100);
             Add("pitch", "音调（Hz）", "int", min: -100, max: 100);

@@ -128,13 +128,41 @@ if ($InstallElevatedPowerPolicy) {
     }
 
     $stagedExe = Join-Path $stageDir 'PowerPolicyHost.exe'
-    $ppAction = New-ScheduledTaskAction -Execute $stagedExe -Argument "--repo `"$repoRoot`"" -WorkingDirectory $stageDir
-    $ppTrigger = New-ScheduledTaskTrigger -AtLogOn
-    $ppSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-    $ppPrincipal = New-ScheduledTaskPrincipal -UserId $userAccount -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskName 'PowerPolicy' -Action $ppAction -Trigger $ppTrigger -Settings $ppSettings -Principal $ppPrincipal -Description 'Lat3ncy Toolbox Elevated PowerPolicyHost (ProgramFiles isolated)' -Force -ErrorAction Stop | Out-Null
-    Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
-    Write-Host "[OK] Staged & registered elevated PowerPolicy -> $stagedExe" -ForegroundColor Green
+    if ($SyncPowerPolicyOnly) {
+        $existingPp = Get-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction SilentlyContinue
+        $existingUser = if ($existingPp -and $existingPp.Principal) { [string]$existingPp.Principal.UserId } else { '' }
+        $hasValidUser = -not [string]::IsNullOrWhiteSpace($existingUser) -and ($existingUser -notmatch '(^|\\)SYSTEM$')
+        if ($hasValidUser -and $existingPp.Actions -and ($existingPp.Actions[0].Execute -ieq $stagedExe)) {
+            Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
+            Write-Host "[OK] Synced elevated PowerPolicy binaries (preserved existing principal) -> $stagedExe" -ForegroundColor Green
+        } else {
+            $targetUser = if ($hasValidUser) { $existingUser } else { '' }
+            if ([string]::IsNullOrWhiteSpace($targetUser)) {
+                $wdTask = Get-ScheduledTask -TaskName 'Lat3ncyToolbox-Watchdog' -ErrorAction SilentlyContinue
+                $wdUser = if ($wdTask -and $wdTask.Principal) { [string]$wdTask.Principal.UserId } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($wdUser) -and ($wdUser -notmatch '(^|\\)SYSTEM$')) {
+                    $targetUser = $wdUser
+                } else {
+                    $targetUser = $userAccount
+                }
+            }
+            $ppAction = New-ScheduledTaskAction -Execute $stagedExe -Argument "--repo `"$repoRoot`"" -WorkingDirectory $stageDir
+            $ppTrigger = New-ScheduledTaskTrigger -AtLogOn
+            $ppSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+            $ppPrincipal = New-ScheduledTaskPrincipal -UserId $targetUser -LogonType Interactive -RunLevel Highest
+            Register-ScheduledTask -TaskName 'PowerPolicy' -Action $ppAction -Trigger $ppTrigger -Settings $ppSettings -Principal $ppPrincipal -Description 'Lat3ncy Toolbox Elevated PowerPolicyHost (ProgramFiles isolated)' -Force -ErrorAction Stop | Out-Null
+            Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
+            Write-Host "[OK] Synced & registered elevated PowerPolicy ($targetUser) -> $stagedExe" -ForegroundColor Green
+        }
+    } else {
+        $ppAction = New-ScheduledTaskAction -Execute $stagedExe -Argument "--repo `"$repoRoot`"" -WorkingDirectory $stageDir
+        $ppTrigger = New-ScheduledTaskTrigger -AtLogOn
+        $ppSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+        $ppPrincipal = New-ScheduledTaskPrincipal -UserId $userAccount -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName 'PowerPolicy' -Action $ppAction -Trigger $ppTrigger -Settings $ppSettings -Principal $ppPrincipal -Description 'Lat3ncy Toolbox Elevated PowerPolicyHost (ProgramFiles isolated)' -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskName 'PowerPolicy' -ErrorAction Stop
+        Write-Host "[OK] Staged & registered elevated PowerPolicy -> $stagedExe" -ForegroundColor Green
+    }
 }
 
 # 3b) Native C# RGB-Ambient task (Limited / current user, windowless WinExe, zero Python)

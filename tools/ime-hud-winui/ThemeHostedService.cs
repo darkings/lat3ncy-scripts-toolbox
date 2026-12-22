@@ -102,6 +102,13 @@ internal sealed class ThemeHostedService : IDisposable
         });
     }
 
+    public async Task<bool> ReloadScheduleNowAsync()
+    {
+        if (_disposed || _cts.IsCancellationRequested) return false;
+        await ReconcileAndArmAsync("rpc-reload");
+        return !_disposed;
+    }
+
     private void OnTimerFired()
     {
         if (_disposed) return;

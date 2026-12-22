@@ -91,8 +91,9 @@ public static partial class TomlDocumentStore
             if (trimmed.StartsWith('['))
             {
                 int close = trimmed.IndexOf(']');
-                if (close > 1)
-                    currentSection = trimmed[1..close].Trim();
+                if (close <= 1)
+                    throw new FormatException($"Invalid TOML table header at line {i + 1}");
+                currentSection = trimmed[1..close].Trim();
                 continue;
             }
             if (currentSection == "\0__array_table__")

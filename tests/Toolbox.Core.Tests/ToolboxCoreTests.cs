@@ -1717,6 +1717,86 @@ public sealed class ToolboxCoreTests : IDisposable
             Assert.Equal(1, doctor.RootElement.GetProperty("version").GetInt32());
     }
 
+    [Fact]
+    public void ToolboxRpc_ThemeReloadInvokesHostedCallback()
+    {
+        string repo = Path.Combine(_tempRoot, "rpc-theme-reload-repo");
+        Directory.CreateDirectory(repo);
+        string pipeName = $"Lat3ncyToolbox-RpcTheme-{Guid.NewGuid():N}";
+        int calls = 0;
+        using var server = new ToolboxRpcServer(repo, pipeName, _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(true);
+        });
+
+        var (connected, json) = ToolboxRpcClient.TryCall(repo, "theme-reload", timeoutMs: 2000, pipeNameOverride: pipeName);
+        Assert.True(connected);
+        Assert.False(string.IsNullOrWhiteSpace(json));
+        using var doc = JsonDocument.Parse(json!);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("hosted").GetBoolean());
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void PreferencesBridge_AcceptsOpenAiOllamaAndSherpaEngines()
+    {
+        string repo = Path.Combine(_tempRoot, "prefs-engines-repo");
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "translate"));
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "tts"));
+
+        foreach (string eng in new[] { "openai", "ollama" })
+        {
+            using var snap = JsonDocument.Parse(PreferencesBridgeService.GetSnapshotJson(repo));
+            string rev = snap.RootElement.GetProperty("revision").GetString()!;
+            using var saved = JsonDocument.Parse(PreferencesBridgeService.ApplyRequestJson(repo, new
+            {
+                revision = rev,
+                changes = new { translate = new { engine = eng } }
+            }));
+            Assert.Equal(eng, saved.RootElement.GetProperty("values").GetProperty("translate").GetProperty("engine").GetString());
+        }
+
+        using (var snap = JsonDocument.Parse(PreferencesBridgeService.GetSnapshotJson(repo)))
+        {
+            string rev = snap.RootElement.GetProperty("revision").GetString()!;
+            using var saved = JsonDocument.Parse(PreferencesBridgeService.ApplyRequestJson(repo, new
+            {
+                revision = rev,
+                changes = new { tts = new { engine = "sherpa" } }
+            }));
+            Assert.Equal("sherpa", saved.RootElement.GetProperty("values").GetProperty("tts").GetProperty("engine").GetString());
+
+            string nextRev = saved.RootElement.GetProperty("revision").GetString()!;
+            Assert.Throws<InvalidOperationException>(() => PreferencesBridgeService.ApplyRequestJson(repo, new
+            {
+                revision = nextRev,
+                changes = new { translate = new { engine = "invalid_engine" } }
+            }));
+        }
+    }
+
+    [Fact]
+    public void PowerPolicyHost_ComputeConfigFingerprintChangesOnEdit()
+    {
+        string cfgPath = Path.Combine(_tempRoot, "power-fp.toml");
+        Assert.Equal("", Lat3ncyToolbox.PowerPolicyHost.Program.ComputeConfigFingerprint(cfgPath));
+        File.WriteAllText(cfgPath, "[power]\nac_standby_seconds = 0\n");
+        string h1 = Lat3ncyToolbox.PowerPolicyHost.Program.ComputeConfigFingerprint(cfgPath);
+        Assert.Equal(64, h1.Length);
+        Assert.Equal(h1, Lat3ncyToolbox.PowerPolicyHost.Program.ComputeConfigFingerprint(cfgPath));
+        File.WriteAllText(cfgPath, "[power]\nac_standby_seconds = 600\n");
+        string h2 = Lat3ncyToolbox.PowerPolicyHost.Program.ComputeConfigFingerprint(cfgPath);
+        Assert.NotEqual(h1, h2);
+    }
+
+    [Fact]
+    public void TomlDocumentStore_RejectsUnclosedTableHeader()
+    {
+        Assert.Throws<FormatException>(() => TomlDocumentStore.Parse(Encoding.UTF8.GetBytes("[invalid fixture")));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

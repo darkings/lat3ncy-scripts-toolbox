@@ -150,7 +150,12 @@ internal sealed class HudHost : IDisposable
             {
                 try { _sceneAutoSwitch = new SceneAutoSwitchService(repo); }
                 catch (Exception error) { HudLog.Line("scene-auto=init-failed kind=" + error.GetType().Name); }
-                try { _rpcServer = new Lat3ncyToolbox.Core.Ops.ToolboxRpcServer(repo); }
+                try
+                {
+                    _rpcServer = new Lat3ncyToolbox.Core.Ops.ToolboxRpcServer(
+                        repo,
+                        onThemeReload: _ => _themeHosted != null ? _themeHosted.ReloadScheduleNowAsync() : Task.FromResult(false));
+                }
                 catch (Exception error) { HudLog.Line("rpc-server=init-failed kind=" + error.GetType().Name); }
             }
         }

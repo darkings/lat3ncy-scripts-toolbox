@@ -44,7 +44,6 @@ internal sealed partial class ToolboxSettingsWindow : Window
     readonly Dictionary<string, long> _resetPreferences = new();
     long _resetGeneration;
     int _switchGeneration;
-    JsonElement? _cachedControlsSnapshot;
     readonly Action? _controlsChanged;
     readonly bool _readOnlyProbe;
     readonly DispatcherQueueTimer _debounce;
@@ -113,11 +112,13 @@ internal sealed partial class ToolboxSettingsWindow : Window
         _navigation.Content = root; _navigation.PaneFooter = _reload;
         AddNavigationItem("常规", "general", Symbol.Setting);
         AddNavigationItem("功能与快捷键", "hotkeys", Symbol.Keyboard);
+        _navigation.MenuItems.Add(new NavigationViewItemSeparator());
         AddNavigationItem("翻译设置", "translate", Symbol.Globe);
         AddNavigationItem("朗读设置", "tts", Symbol.Volume);
         AddNavigationItem("截图识别", "ocr", Symbol.Camera);
         AddNavigationItem("截图与录屏", "capture", Symbol.Video);
         AddNavigationItem("Raycast 脚本", "raycast", Symbol.AllApps);
+        _navigation.MenuItems.Add(new NavigationViewItemSeparator());
         AddNavigationItem("音频切换", "audio", Symbol.Switch);
         AddNavigationItem("主题、壁纸与背光", "theme", Symbol.Pictures);
         AddNavigationItem("电源与唤醒", "power", Symbol.Clock);
@@ -167,7 +168,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
     }
 
     void AddNavigationItem(string label, string module, Symbol symbol) => _navigation.MenuItems.Add(new NavigationViewItem { Content = label, Tag = module, Icon = new SymbolIcon(symbol) });
-    void SelectModule(string module) => _navigation.SelectedItem = _navigation.MenuItems.Cast<NavigationViewItem>().Single(item => (string)item.Tag == module);
+    void SelectModule(string module) => _navigation.SelectedItem = _navigation.MenuItems.OfType<NavigationViewItem>().Single(item => (string)item.Tag == module);
     async Task RevealSearchAsync(SettingsSearchItem item)
     {
         int generation = ++_searchNavigation;
@@ -247,7 +248,6 @@ internal sealed partial class ToolboxSettingsWindow : Window
     {
         if (_controlsRevision.Length > 0) return;
         JsonElement data = await PreferencesBridge.RunControlsAsync(null, _lifetime.Token);
-        _cachedControlsSnapshot = data;
         _controlsRevision = data.GetProperty("revision").GetString()!;
         foreach (var item in data.GetProperty("modules").EnumerateArray())
         {
@@ -280,8 +280,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
             {
                 if (page is "general" or "hotkeys")
                 {
-                    JsonElement controlsData = prefetched?.Controls ?? _cachedControlsSnapshot ?? await PreferencesBridge.RunControlsAsync(null, _lifetime.Token);
-                    _cachedControlsSnapshot = null; // consume once so future rereads stay fresh
+                    JsonElement controlsData = prefetched?.Controls ?? await PreferencesBridge.RunControlsAsync(null, _lifetime.Token);
                     var form = new ControlSettingsForm(controlsData, page);
                     if (page == "general")
                     {
@@ -331,6 +330,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
                     if (page == "theme") panel.Children.Add(CreateThemeQuickActions());
                     if (page == "translate") { panel.Children.Add(CreateTranslationHistoryCard()); panel.Children.Add(CreateAiPromptsCard()); }
                     if (page == "tts") panel.Children.Add(CreateTtsSherpaStatusCard());
+                    if (page == "rgb") panel.Children.Add(CreateRgbStatusCard());
                     var advanced = new ModuleConfigurationForm(await cfgTask, AppWindow,
                         page is "translate" or "tts" ? "高级设置" : null);
                     advanced.Edited += () => Edited(page); _moduleForms[page] = advanced; panel.Children.Add(advanced.Root); _pages[page] = panel;
@@ -418,7 +418,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
         Edited(page); if (!_readOnlyProbe) await FlushAsync();
     }
     internal Task PreviewDefaultsAsync() => RestoreDefaultsAsync();
-    string PageLabel(string page) => _navigation.MenuItems.Cast<NavigationViewItem>().Single(item => (string)item.Tag == page).Content.ToString()!;
+    string PageLabel(string page) => _navigation.MenuItems.OfType<NavigationViewItem>().Single(item => (string)item.Tag == page).Content.ToString()!;
     void ShowError(string message, string? page = null)
     {
         _status.Text = _pending.Count > 0 ? "有更改尚未保存。" : "操作未完成。";

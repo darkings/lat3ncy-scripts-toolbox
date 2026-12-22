@@ -61,10 +61,10 @@ public static partial class PreferencesBridgeService
 
     private static readonly Dictionary<(string Section, string Key), HashSet<string>> Enums = new()
     {
-        [("translate", "engine")] = new(StringComparer.Ordinal) { "tencent", "aliyun", "google_gtx", "mymemory" },
+        [("translate", "engine")] = new(StringComparer.Ordinal) { "tencent", "aliyun", "google_gtx", "mymemory", "openai", "ollama" },
         [("translate", "source_language")] = new(StringComparer.Ordinal) { "auto", "zh", "en" },
         [("translate", "target_language")] = new(StringComparer.Ordinal) { "auto", "zh", "en" },
-        [("tts", "engine")] = new(StringComparer.Ordinal) { "auto", "winrt", "edge" },
+        [("tts", "engine")] = new(StringComparer.Ordinal) { "auto", "sherpa", "winrt", "edge" },
     };
 
     [GeneratedRegex(@"^[+-]\d{1,3}%$")]

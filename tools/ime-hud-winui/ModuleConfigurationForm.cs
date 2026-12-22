@@ -26,7 +26,7 @@ internal sealed class ModuleConfigurationForm
         Effect = data.GetProperty("module").GetString() switch
         {
             "theme" => "保存后在下一次主题操作中使用。更改自动切换时间后，需重新应用切换计划。",
-            "power" => "保存后需重新启动电源管理。保存本身不会改变系统电源设置。",
+            "power" => "保存后由后台电源守护自动热生效（未运行时可点左侧「重载」或重启任务）。",
             "rgb" => "保存后需重新启动氛围灯。保存本身不会连接设备或改变灯光。",
             _ => data.GetProperty("effect").GetString()!,
         };
@@ -48,7 +48,7 @@ internal sealed class ModuleConfigurationForm
             {
                 groupPanel = new StackPanel { Spacing = 4 };
                 expander = new Expander { Header = previous.Length == 0 && firstGroupTitle != null ? firstGroupTitle : GroupLabel(group), Content = groupPanel,
-                    IsExpanded = previous.Length == 0 || group == "schedule", HorizontalAlignment = HorizontalAlignment.Stretch,
+                    IsExpanded = previous.Length == 0 || group is "schedule" or "sherpa", HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 4, 0, 0) };
                 Root.Children.Add(expander);
                 previous = group;
@@ -80,7 +80,7 @@ internal sealed class ModuleConfigurationForm
 
     static string GroupLabel(string group) => group switch
     {
-        "general" => "常规", "commands" => "日常命令", "maintenance" => "维护命令", "screenshot" => "截图", "record" => "录屏", "cache" => "缓存", "tencent" => "腾讯云", "aliyun" => "阿里云", "openai" => "OpenAI / Ollama",
+        "general" => "常规", "commands" => "日常命令", "maintenance" => "维护命令", "screenshot" => "截图", "record" => "录屏", "cache" => "缓存", "sherpa" => "离线神经语音（Kokoro-82M）", "tencent" => "腾讯云", "aliyun" => "阿里云", "openai" => "OpenAI / Ollama",
         "models.default" => "标准 OCR 模型", "models.mobile" => "轻量 OCR 模型", "preferred" => "首选设备与匹配",
         "behavior" => "运行行为", "tts" => "朗读联动", "schedule" => "自动切换时间", "mode_settings" => "深浅色联动",
         "wallpaper" => "桌面与锁屏壁纸", "theme_settings" => "Windows 主题", "cursor" => "鼠标指针方案",
@@ -95,17 +95,19 @@ internal sealed class ModuleConfigurationForm
         {
             ("general.switch_type", "mode") => "切换深浅色模式", ("general.switch_type", "theme") => "切换主题文件",
             ("schedule.trigger_mode", "sun") => "跟随日出日落", ("schedule.trigger_mode", "fixed") => "指定时间",
-            ("ocr", "system") => "Windows 系统识别", ("ocr", "winrt") => "Windows WinRT 原生识别", ("ocr", "rapidocr") => "本地 RapidOCR",
+            ("ocr", "system") => "Windows 系统识别", ("ocr", "winrt") => "Windows WinRT 原生识别", ("ocr", "rapidocr") => "本地 RapidOCR", ("ocr", "auto") => "智能分级（WinRT 优先，回退 RapidOCR）",
             ("engine", "tencent") => "腾讯云", ("engine", "aliyun") => "阿里云", ("engine", "google_gtx") => "Google", ("engine", "mymemory") => "MyMemory",
-            ("engine", "auto") => "本地优先，失败后在线回退", ("engine", "winrt") => "仅本地", ("engine", "edge") => "在线 Edge",
+            ("engine", "openai") => "OpenAI 兼容接口", ("engine", "ollama") => "本地 Ollama",
+            ("engine", "auto") => "智能优先（离线神经语音 → 本地 → 在线回退）", ("engine", "sherpa") => "仅离线神经语音（Kokoro-82M）", ("engine", "winrt") => "仅本地", ("engine", "edge") => "在线 Edge",
             ("source_language", "auto") => "自动识别", ("target_language", "auto") => "中英自动互译",
             (_, "zh") when key.EndsWith("_language") => "中文", (_, "en") when key.EndsWith("_language") => "英文",
             ("model", "default") => "标准模型", ("model", "mobile") => "轻量模型",
             (_, "light") when key.StartsWith("cursor.") => "浅色", (_, "dark") when key.StartsWith("cursor.") => "深色",
             (_, "0") when key.EndsWith("_level") => "关闭", (_, "1") when key.EndsWith("_level") => "低亮度",
-            (_, "2") when key.EndsWith("_level") => "高亮度", ("capture.backend", "auto") => "自动选择",
-            ("capture.backend", "mss") => "MSS（推荐）", ("capture.backend", "pil") => "Pillow",
-            ("capture.backend", "dxcam") => "DXCam", _ => raw,
+            (_, "2") when key.EndsWith("_level") => "高亮度",
+            ("capture.backend", "bitblt") => "BitBlt（默认，零开销无黄框）", ("capture.backend", "wgc") => "WinRT WGC（HDR / 独占全屏）",
+            ("capture.backend", "auto") => "自动选择", ("capture.backend", "mss") => "MSS（兼容别名）",
+            ("capture.backend", "pil") => "Pillow（兼容别名）", ("capture.backend", "dxcam") => "DXCam（兼容别名）", _ => raw,
         };
     }
 
@@ -187,9 +189,17 @@ internal sealed class ModuleConfigurationForm
             else if (kind is "list" or "map") _input = new SettingsListEditor(value, kind == "map");
             else _input = new TextBox { Text = _original, MinWidth = 200, MaxLength = Math.Max(_original.Length, 2048), IsReadOnly = _readonly };
             _input.IsEnabled = !_readonly; editor = _input;
-            if (_input is NumberBox percent && Key is "openrgb.brightness" or "hi75.brightness")
+            if (_input is NumberBox percent && Key is "openrgb.brightness" or "hi75.brightness" or "rate" or "pitch" or "volume")
             {
-                var slider = new Slider { Minimum = 0, Maximum = 100, StepFrequency = 1, Value = percent.Value, MinWidth = 160 };
+                bool isVoiceTune = Key is "rate" or "pitch" or "volume";
+                var slider = new Slider
+                {
+                    Minimum = isVoiceTune ? percent.Minimum : 0,
+                    Maximum = isVoiceTune ? percent.Maximum : 100,
+                    StepFrequency = isVoiceTune ? 5 : 1,
+                    Value = double.IsFinite(percent.Value) ? Math.Clamp(percent.Value, isVoiceTune ? percent.Minimum : 0, isVoiceTune ? percent.Maximum : 100) : 0,
+                    MinWidth = 160
+                };
                 AutomationProperties.SetName(slider, label);
                 slider.ValueChanged += (_, _) => { if (percent.Value != slider.Value) percent.Value = slider.Value; };
                 percent.ValueChanged += (_, _) => { if (double.IsFinite(percent.Value) && slider.Value != percent.Value) slider.Value = percent.Value; };

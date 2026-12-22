@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Lat3ncyToolbox.PowerPolicyHost;
@@ -73,6 +74,7 @@ internal static class Program
         DateTime lastDriftCheckUtc = DateTime.MinValue;
         DateTime lastHeartbeatUtc = DateTime.MinValue;
         bool? lastCaffeine = null;
+        string? lastConfigHash = null;
 
         try
         {
@@ -102,6 +104,8 @@ internal static class Program
                     }
 
                     cfg = LoadConfig(configPath);
+                    string cfgHash = ComputeConfigFingerprint(configPath);
+                    bool configChanged = lastConfigHash != null && !string.Equals(lastConfigHash, cfgHash, StringComparison.Ordinal);
                     bool caffeine = IsCaffeineActive(cfg.CoffeeDir);
                     if (caffeine)
                         PowerNativeInterop.HoldSystemRequired("Lat3ncyToolbox Caffeine active");
@@ -109,7 +113,7 @@ internal static class Program
                         PowerNativeInterop.ReleaseSystemRequired();
 
                     var events = PowerNativeInterop.DrainEvents();
-                    bool stateChanged = lastCaffeine != caffeine || events.Count > 0;
+                    bool stateChanged = configChanged || lastCaffeine != caffeine || events.Count > 0;
                     if (stateChanged || DateTime.UtcNow - lastDriftCheckUtc >= TimeSpan.FromMinutes(2))
                     {
                         ReconcilePowerScheme(localRoot, cfg, caffeine, logger);
@@ -119,17 +123,24 @@ internal static class Program
                         lastCaffeine = caffeine;
                     }
 
-                    if (DateTime.UtcNow - lastWakeSweepUtc >= TimeSpan.FromMinutes(5))
+                    if (configChanged || DateTime.UtcNow - lastWakeSweepUtc >= TimeSpan.FromMinutes(5))
                     {
                         ReconcileWakePolicy(localRoot, cfg, logger);
                         lastWakeSweepUtc = DateTime.UtcNow;
                     }
 
-                    if (DateTime.UtcNow - lastHeartbeatUtc >= TimeSpan.FromSeconds(5))
+                    if (configChanged)
                     {
-                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true);
+                        logger.Info($"config hot-reloaded hash={cfgHash[..Math.Min(12, cfgHash.Length)]}");
+                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true, configHash: cfgHash);
                         lastHeartbeatUtc = DateTime.UtcNow;
                     }
+                    else if (DateTime.UtcNow - lastHeartbeatUtc >= TimeSpan.FromSeconds(5))
+                    {
+                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true, configHash: cfgHash);
+                        lastHeartbeatUtc = DateTime.UtcNow;
+                    }
+                    lastConfigHash = cfgHash;
                 }
                 catch (Exception ex)
                 {
@@ -398,7 +409,30 @@ internal static class Program
         });
     }
 
-    private static void WriteHeartbeat(string statusFile, string repoRoot, long creationFt, bool caffeine, bool enabled)
+    internal static string ComputeConfigFingerprint(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (fs.Length > PowerPolicyInfra.DefaultMaxBytes) return "";
+            byte[] buf = new byte[fs.Length];
+            int total = 0;
+            while (total < buf.Length)
+            {
+                int n = fs.Read(buf, total, buf.Length - total);
+                if (n == 0) break;
+                total += n;
+            }
+            return Convert.ToHexString(SHA256.HashData(buf.AsSpan(0, total))).ToLowerInvariant();
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static void WriteHeartbeat(string statusFile, string repoRoot, long creationFt, bool caffeine, bool enabled, string configHash = "")
     {
         var snap = PowerNativeInterop.GetSnapshot();
         var payload = new
@@ -413,6 +447,7 @@ internal static class Program
             held = snap.Held,
             lid = snap.Lid,
             display = snap.DisplayState,
+            configHash,
             host = "PowerPolicyHost.exe"
         };
         PowerPolicyInfra.WriteTextAtomic(statusFile, JsonSerializer.Serialize(payload));

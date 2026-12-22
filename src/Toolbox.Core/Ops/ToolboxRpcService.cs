@@ -21,6 +21,7 @@ public sealed class ToolboxRpcServer : IDisposable
     private const int MaxMessageBytes = 256 * 1024;
     private readonly string _repoRoot;
     private readonly string _pipeName;
+    private readonly Func<CancellationToken, Task<bool>>? _onThemeReload;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _concurrency = new(4, 4);
     private readonly Thread _thread;
@@ -28,12 +29,16 @@ public sealed class ToolboxRpcServer : IDisposable
 
     public string PipeName => _pipeName;
 
-    public ToolboxRpcServer(string repoRoot, string? pipeNameOverride = null)
+    public ToolboxRpcServer(
+        string repoRoot,
+        string? pipeNameOverride = null,
+        Func<CancellationToken, Task<bool>>? onThemeReload = null)
     {
         _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
         _pipeName = !string.IsNullOrWhiteSpace(pipeNameOverride)
             ? pipeNameOverride
             : GetDefaultPipeName(_repoRoot);
+        _onThemeReload = onThemeReload;
 
         _thread = new Thread(RunLoop)
         {
@@ -113,7 +118,8 @@ public sealed class ToolboxRpcServer : IDisposable
             else if (requestLine.Contains("\"translate\"", StringComparison.OrdinalIgnoreCase))
                 writeTimeoutMs = 20000;
             else if (requestLine.Contains("\"ocr-winrt\"", StringComparison.OrdinalIgnoreCase)
-                || requestLine.Contains("\"theme-next-wallpaper\"", StringComparison.OrdinalIgnoreCase))
+                || requestLine.Contains("\"theme-next-wallpaper\"", StringComparison.OrdinalIgnoreCase)
+                || requestLine.Contains("\"theme-reload\"", StringComparison.OrdinalIgnoreCase))
                 writeTimeoutMs = 15000;
             else if (requestLine.Contains("\"doctor\"", StringComparison.OrdinalIgnoreCase))
                 writeTimeoutMs = 5000;
@@ -233,6 +239,17 @@ public sealed class ToolboxRpcServer : IDisposable
                         lockScreenSynced = r.LockScreenSynced,
                         error = r.Error
                     });
+                }
+
+                case "theme-reload":
+                {
+                    if (_onThemeReload != null)
+                    {
+                        bool ok = _onThemeReload(ct).GetAwaiter().GetResult();
+                        return JsonSerializer.Serialize(new { ok, hosted = true });
+                    }
+                    var res = new ThemeSchedulerEngine(_repoRoot).ReconcileCurrentAsync(force: false, ct).GetAwaiter().GetResult();
+                    return JsonSerializer.Serialize(new { ok = true, hosted = false, mode = res.Mode.ToString() });
                 }
 
                 case "doctor":

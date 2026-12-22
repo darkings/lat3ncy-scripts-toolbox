@@ -124,9 +124,14 @@ internal sealed partial class ToolboxSettingsWindow
         data = await PreferencesBridge.RunControlsAsync(null, _lifetime.Token);
         if (data.GetProperty("values").GetProperty("tray_visible").GetBoolean() || !data.GetProperty("values").GetProperty("module_translate_enabled").GetBoolean())
             throw new InvalidOperationException("native_save_late_controls_readback");
-        string fixture = File.ReadAllText(Path.Combine(PreferencesBridge.ProbeTools!, "translate", "config.toml"));
-        if (!fixture.Contains("ISOLATED_NATIVE_ID_B") || !fixture.Contains("ISOLATED_NATIVE_SECRET_B"))
+        string probeRepo = Path.GetDirectoryName(Path.GetFullPath(PreferencesBridge.ProbeTools!))!;
+        string vault = Path.Combine(probeRepo, ".toolbox-state", "probe-credentials.dpapi");
+        if (Lat3ncyToolbox.Core.Config.CredentialStore.ResolveSecret("tencent.secret_id", null, vault) != "ISOLATED_NATIVE_ID_B"
+            || Lat3ncyToolbox.Core.Config.CredentialStore.ResolveSecret("tencent.secret_key", null, vault) != "ISOLATED_NATIVE_SECRET_B")
             throw new InvalidOperationException("native_save_late_credential_readback");
+        string fixture = File.ReadAllText(Path.Combine(PreferencesBridge.ProbeTools!, "translate", "config.toml"));
+        if (fixture.Contains("ISOLATED_NATIVE_SECRET_B"))
+            throw new InvalidOperationException("native_save_late_credential_plaintext_leak");
     }
     async Task VerifyQueuedDefaultsAsync()
     {

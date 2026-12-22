@@ -347,6 +347,17 @@ p.save({'translate':{'target_language':'en'}},p.snapshot()['revision']);print('o
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual('+25%', run.stdout.decode('utf-8').strip())
 
+    def test_accepts_openai_ollama_and_sherpa_engines(self):
+        for eng in ('openai', 'ollama'):
+            cur = prefs.snapshot()
+            saved = prefs.save({'translate': {'engine': eng}}, cur['revision'])
+            self.assertEqual(eng, saved['values']['translate']['engine'])
+        cur = prefs.snapshot()
+        saved = prefs.save({'tts': {'engine': 'sherpa'}}, cur['revision'])
+        self.assertEqual('sherpa', saved['values']['tts']['engine'])
+        with self.assertRaises(prefs.PreferenceError):
+            prefs.save({'translate': {'engine': 'unknown_engine'}}, saved['revision'])
+
 
 if __name__ == "__main__":
     unittest.main()

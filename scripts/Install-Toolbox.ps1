@@ -9,6 +9,7 @@
 #    %ProgramFiles%\Lat3ncyToolbox\PowerPolicy\ (admin-only write ACL) to permanently eliminate S01 UAC bypass.
 param(
     [switch]$InstallElevatedPowerPolicy,
+    [switch]$InstallNativeRgbAmbient,
     [switch]$SyncPowerPolicyOnly,
     [switch]$KeepLegacyThemeTasks
 )
@@ -23,7 +24,8 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $outDir = Join-Path $repoRoot 'out'
 $bgExe = Join-Path $outDir 'toolbox-bg.exe'
-$userAccount = "$env:USERDOMAIN\$env:USERNAME"
+$userAccount = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+if ([string]::IsNullOrWhiteSpace($userAccount)) { $userAccount = "$env:USERDOMAIN\$env:USERNAME" }
 
 if (-not (Test-Path -LiteralPath $bgExe -PathType Leaf)) {
     throw "Missing $bgExe. Run .\scripts\Build-Toolbox.ps1 first."
@@ -135,6 +137,17 @@ if ($InstallElevatedPowerPolicy) {
     Write-Host "[OK] Staged & registered elevated PowerPolicy -> $stagedExe" -ForegroundColor Green
 }
 
+# 3b) Native C# RGB-Ambient task (Limited / current user, windowless WinExe, zero Python)
+if ($InstallNativeRgbAmbient -and -not $SyncPowerPolicyOnly) {
+    $rgbAction = New-ScheduledTaskAction -Execute $bgExe -Argument 'rgb-ambient' -WorkingDirectory $repoRoot
+    $rgbTrigger = New-ScheduledTaskTrigger -AtLogOn
+    $rgbTrigger.Delay = 'PT15S'
+    $rgbSettings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
+    $rgbPrincipal = New-ScheduledTaskPrincipal -UserId $userAccount -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName 'RGB-Ambient' -Action $rgbAction -Trigger $rgbTrigger -Settings $rgbSettings -Principal $rgbPrincipal -Description 'Lat3ncy Toolbox Native C# RGB Ambient (windowless)' -Force -ErrorAction Stop | Out-Null
+    Write-Host "[OK] Registered RGB-Ambient (Native C#, Limited) -> $bgExe rgb-ambient" -ForegroundColor Green
+}
+
 # 4) Migrate legacy Startup shortcut (wscript.exe -> Toolbox-Launch.vbs -> powershell.exe flash) to windowless toolbox-bg.exe
 if (-not $SyncPowerPolicyOnly) {
     $startupLnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\Lat3ncy Toolbox.lnk'
@@ -159,8 +172,10 @@ if (-not $SyncPowerPolicyOnly) {
 # 5) Enable repo-local git post-merge hook so `git pull` auto-rebuilds when C# sources change
 $hooksDir = Join-Path $repoRoot '.githooks'
 if (-not $SyncPowerPolicyOnly -and (Test-Path -LiteralPath $hooksDir -PathType Container) -and (Get-Command git.exe -ErrorAction SilentlyContinue)) {
-    & git.exe -C $repoRoot config core.hooksPath .githooks 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "[OK] Enabled git core.hooksPath = .githooks (auto-deploy on C# pull)" -ForegroundColor Green
-    }
+    try {
+        & git.exe -C $repoRoot config core.hooksPath .githooks 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "[OK] Enabled git core.hooksPath = .githooks (auto-deploy on C# pull)" -ForegroundColor Green
+        }
+    } catch {}
 }

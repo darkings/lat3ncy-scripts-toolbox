@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Lat3ncyToolbox.Core.Config;
-using Lat3ncyToolbox.Core.SystemInfra;
-using Microsoft.Win32;
 
 namespace Lat3ncyToolbox.PowerPolicyHost;
 
@@ -38,10 +35,10 @@ internal static class Program
             return ok ? 0 : 1;
         }
 
-        string localRoot = RepoLocator.GetLocalAppDataRoot();
-        var logger = new RollingLogger(Path.Combine(localRoot, "power-policy.log"));
+        string localRoot = PowerPolicyInfra.GetLocalAppDataRoot();
+        var logger = new PowerPolicyInfra.RollingLog(Path.Combine(localRoot, "power-policy.log"));
         string configPath = ResolveConfigPath(configArg, repoArg);
-        string repoRoot = repoArg ?? RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+        string repoRoot = repoArg ?? PowerPolicyInfra.FindRepositoryRoot() ?? AppContext.BaseDirectory;
 
         if (restore)
         {
@@ -59,13 +56,13 @@ internal static class Program
 
         string statusFile = Path.Combine(localRoot, "power-policy-status.json");
         string stopFile = Path.Combine(localRoot, "power-policy.stop");
-        long creationFt = ProcessIdentity.GetCurrentProcessCreationFileTime();
+        long creationFt = PowerPolicyInfra.GetCurrentProcessCreationFileTime();
         var cfg = LoadConfig(configPath);
 
         if (dryRun)
         {
             bool caf = IsCaffeineActive(cfg.CoffeeDir);
-            Console.WriteLine($"DRY-RUN config={configPath} caffeine={caf} acHibernate={cfg.AcHibernateMin} dcHibernate={cfg.DcHibernateMin}");
+            Console.WriteLine($"DRY-RUN config={configPath} caffeine={caf} acHibernateSec={cfg.AcHibernateSec} dcHibernateSec={cfg.DcHibernateSec}");
             return 0;
         }
 
@@ -91,10 +88,15 @@ internal static class Program
                 try
                 {
                     // Refresh controls & config safely
-                    bool enabled = ControlsStore.IsModuleEnabled(repoRoot, "power", defaultWhenMissing: true);
+                    bool enabled = PowerPolicyInfra.IsPowerModuleEnabled(repoRoot, defaultWhenMissing: true);
                     if (!enabled)
                     {
                         PowerNativeInterop.ReleaseSystemRequired();
+                        if (DateTime.UtcNow - lastHeartbeatUtc >= TimeSpan.FromSeconds(5))
+                        {
+                            WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine: false, enabled: false);
+                            lastHeartbeatUtc = DateTime.UtcNow;
+                        }
                         Thread.Sleep(2000);
                         continue;
                     }
@@ -111,7 +113,6 @@ internal static class Program
                     if (stateChanged || DateTime.UtcNow - lastDriftCheckUtc >= TimeSpan.FromMinutes(2))
                     {
                         ReconcilePowerScheme(localRoot, cfg, caffeine, logger);
-                        ReconcileLenovoSmartStandby(cfg, logger);
                         lastDriftCheckUtc = DateTime.UtcNow;
                         if (lastCaffeine != caffeine)
                             logger.Info($"caffeine changed: {lastCaffeine} -> {caffeine}");
@@ -126,7 +127,7 @@ internal static class Program
 
                     if (DateTime.UtcNow - lastHeartbeatUtc >= TimeSpan.FromSeconds(5))
                     {
-                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine);
+                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true);
                         lastHeartbeatUtc = DateTime.UtcNow;
                     }
                 }
@@ -136,11 +137,23 @@ internal static class Program
                     logger.Error($"tick error kind={ex.GetType().Name} msg={ex.Message}");
                 }
 
-                Thread.Sleep(1000);
+                Thread.Sleep(cfg.IntervalSeconds * 1000);
             }
         }
         finally
         {
+            if (lastCaffeine == true && PowerNativeInterop.TryGetActiveScheme(out Guid activeScheme))
+            {
+                try
+                {
+                    EnsureSetting(activeScheme, PowerNativeInterop.SubButtons, PowerNativeInterop.LidAction, 1u, 1u);
+                    logger.Info("restored LIDACTION=Sleep on exit");
+                }
+                catch (Exception ex)
+                {
+                    logger.Warn($"failed to restore LIDACTION on exit: {ex.Message}");
+                }
+            }
             PowerNativeInterop.ReleaseSystemRequired();
             PowerNativeInterop.StopNotifications();
             logger.Info("stopped cleanly");
@@ -148,39 +161,47 @@ internal static class Program
         return 0;
     }
 
-    private sealed record PolicyConfig(
+    internal sealed record PolicyConfig(
+        int IntervalSeconds,
         string CoffeeDir,
         uint AcStandbySec,
         uint DcStandbySec,
-        uint AcHibernateMin,
-        uint DcHibernateMin,
+        uint AcHibernateSec,
+        uint DcHibernateSec,
         uint AcVideoSec,
         uint DcVideoSec,
         bool DisableWakeDevices,
         bool DisableWakeTimers,
-        string[] WakeWhitelist,
-        int LenovoAcHibernateMin);
+        string[] WakeWhitelist);
 
-    private static PolicyConfig LoadConfig(string path)
+    internal static PolicyConfig LoadConfig(string path)
     {
-        var doc = TomlDocumentStore.LoadFile(path, literalBackslashStrings: true);
-        string coffeeRaw = doc.GetString("caffeine.coffee_dir", @"%LOCALAPPDATA%\Raycast\extensions\coffee");
+        var doc = PowerPolicyInfra.ParseLiteralToml(path);
+        int interval = Math.Clamp(doc.GetInt("general.interval_seconds", 1), 1, 60);
+        string coffeeRaw = doc.GetString("caffeine.coffee_dir", @"%LOCALAPPDATA%\coffee");
         string coffeeDir = Environment.ExpandEnvironmentVariables(coffeeRaw);
+
         string[] keep = doc.GetStringArray("wake.keep", []);
+        if (keep.Length == 0)
+        {
+            string keepRaw = doc.GetString("wake.keep", "");
+            if (!string.IsNullOrWhiteSpace(keepRaw))
+                keep = keepRaw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
         if (keep.Length == 0) keep = DefaultWakeWhitelist;
 
         return new PolicyConfig(
+            IntervalSeconds: interval,
             CoffeeDir: coffeeDir,
-            AcStandbySec: (uint)Math.Max(0, doc.GetInt("sleep.ac_standby_minutes", 0) * 60),
-            DcStandbySec: (uint)Math.Max(0, doc.GetInt("sleep.dc_standby_minutes", 15) * 60),
-            AcHibernateMin: (uint)Math.Max(0, doc.GetInt("sleep.ac_hibernate_minutes", 0)),
-            DcHibernateMin: (uint)Math.Max(0, doc.GetInt("sleep.dc_hibernate_minutes", 60)),
-            AcVideoSec: (uint)Math.Max(0, doc.GetInt("display.ac_video_minutes", 15) * 60),
-            DcVideoSec: (uint)Math.Max(0, doc.GetInt("display.dc_video_minutes", 5) * 60),
+            AcStandbySec: (uint)Math.Max(0, doc.GetInt("power.ac_standby_seconds", 0)),
+            DcStandbySec: (uint)Math.Max(0, doc.GetInt("power.dc_standby_seconds", 1800)),
+            AcHibernateSec: (uint)Math.Max(0, doc.GetInt("power.ac_hibernate_seconds", 0)),
+            DcHibernateSec: (uint)Math.Max(0, doc.GetInt("power.dc_hibernate_seconds", 3600)),
+            AcVideoSec: (uint)Math.Max(0, doc.GetInt("power.ac_video_idle_seconds", 600)),
+            DcVideoSec: (uint)Math.Max(0, doc.GetInt("power.dc_video_idle_seconds", 600)),
             DisableWakeDevices: doc.GetBool("wake.disable_devices", true),
             DisableWakeTimers: doc.GetBool("wake.disable_timers", true),
-            WakeWhitelist: keep,
-            LenovoAcHibernateMin: Math.Max(0, doc.GetInt("lenovo.lenovo_ac_hibernate_minutes", 0)));
+            WakeWhitelist: keep);
     }
 
     private static bool IsCaffeineActive(string coffeeDir)
@@ -196,7 +217,7 @@ internal static class Program
 
         try
         {
-            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(stateFile, 16384));
+            using var doc = JsonDocument.Parse(PowerPolicyInfra.ReadTextBounded(stateFile, 16384));
             var root = doc.RootElement;
             if (!root.TryGetProperty("pid", out var pidEl) || !pidEl.TryGetInt32(out int pid) || pid <= 0)
                 return false;
@@ -209,10 +230,10 @@ internal static class Program
             }
 
             if (root.TryGetProperty("startTicks", out var ticksEl) && ticksEl.TryGetInt64(out long expectedFt) && expectedFt > 0)
-                return ProcessIdentity.MatchesRunningProcess(pid, expectedFt);
+                return PowerPolicyInfra.MatchesRunningProcess(pid, expectedFt);
 
-            var (status, _) = ProcessIdentity.TryGetCreationFileTime(pid);
-            return status == ProcessIdentity.QueryResult.Alive;
+            var (status, _) = PowerPolicyInfra.TryGetCreationFileTime(pid);
+            return status == PowerPolicyInfra.QueryResult.Alive;
         }
         catch
         {
@@ -220,7 +241,7 @@ internal static class Program
         }
     }
 
-    private static void ReconcilePowerScheme(string localRoot, PolicyConfig cfg, bool caffeine, RollingLogger logger)
+    private static void ReconcilePowerScheme(string localRoot, PolicyConfig cfg, bool caffeine, PowerPolicyInfra.RollingLog logger)
     {
         if (!PowerNativeInterop.TryGetActiveScheme(out Guid scheme))
             return;
@@ -230,7 +251,7 @@ internal static class Program
         uint desiredLid = caffeine ? 0u : 1u; // 0 = Do Nothing, 1 = Sleep
         EnsureSetting(scheme, PowerNativeInterop.SubButtons, PowerNativeInterop.LidAction, desiredLid, desiredLid);
         EnsureSetting(scheme, PowerNativeInterop.SubSleep, PowerNativeInterop.StandbyIdle, cfg.AcStandbySec, cfg.DcStandbySec);
-        EnsureSetting(scheme, PowerNativeInterop.SubSleep, PowerNativeInterop.HibernateIdle, cfg.AcHibernateMin * 60, cfg.DcHibernateMin * 60);
+        EnsureSetting(scheme, PowerNativeInterop.SubSleep, PowerNativeInterop.HibernateIdle, cfg.AcHibernateSec, cfg.DcHibernateSec);
         EnsureSetting(scheme, PowerNativeInterop.SubVideo, PowerNativeInterop.VideoIdle, cfg.AcVideoSec, cfg.DcVideoSec);
         if (cfg.DisableWakeTimers)
             EnsureSetting(scheme, PowerNativeInterop.SubSleep, PowerNativeInterop.RtcWake, 0u, 0u);
@@ -261,17 +282,17 @@ internal static class Program
         Capture("VIDEOIDLE", PowerNativeInterop.SubVideo, PowerNativeInterop.VideoIdle);
         Capture("RTCWAKE", PowerNativeInterop.SubSleep, PowerNativeInterop.RtcWake);
 
-        AtomicFile.WriteTextAtomic(backupPath, JsonSerializer.Serialize(new { version = 2, scheme = scheme.ToString("D"), values = data }));
+        PowerPolicyInfra.WriteTextAtomic(backupPath, JsonSerializer.Serialize(new { version = 2, scheme = scheme.ToString("D"), values = data }));
     }
 
-    private static void RestoreBackups(string localRoot, RollingLogger logger)
+    private static void RestoreBackups(string localRoot, PowerPolicyInfra.RollingLog logger)
     {
         if (!Directory.Exists(localRoot)) return;
         foreach (string file in Directory.EnumerateFiles(localRoot, "power-policy-backup-*.json"))
         {
             try
             {
-                using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(file, 32768));
+                using var doc = JsonDocument.Parse(PowerPolicyInfra.ReadTextBounded(file, 32768));
                 if (!Guid.TryParse(doc.RootElement.GetProperty("scheme").GetString(), out Guid scheme)) continue;
                 var values = doc.RootElement.GetProperty("values");
 
@@ -296,7 +317,7 @@ internal static class Program
         }
     }
 
-    private static void ReconcileWakePolicy(string localRoot, PolicyConfig cfg, RollingLogger logger)
+    private static void ReconcileWakePolicy(string localRoot, PolicyConfig cfg, PowerPolicyInfra.RollingLog logger)
     {
         if (!cfg.DisableWakeDevices) return;
         string armedOut = RunPowerCfg("/devicequery wake_armed");
@@ -323,16 +344,16 @@ internal static class Program
         }
         // Write-ahead log BEFORE modifying system wake state (R07).
         if (dirty)
-            AtomicFile.WriteTextAtomic(archivePath, JsonSerializer.Serialize(recorded));
+            PowerPolicyInfra.WriteTextAtomic(archivePath, JsonSerializer.Serialize(recorded));
 
         foreach (string dev in candidates)
         {
-            RunPowerCfg($"/devicedisablewake {ProcessIdentity.QuoteCommandLineArg(dev)}");
+            RunPowerCfg($"/devicedisablewake {PowerPolicyInfra.QuoteCommandLineArg(dev)}");
             logger.Info($"disabled wake device={dev}");
         }
     }
 
-    private static void RestoreDisabledWakeDevices(string localRoot, RollingLogger logger)
+    private static void RestoreDisabledWakeDevices(string localRoot, PowerPolicyInfra.RollingLog logger)
     {
         string archivePath = Path.Combine(localRoot, "wake-disabled-devices.json");
         if (!File.Exists(archivePath)) return;
@@ -341,37 +362,16 @@ internal static class Program
         var failed = new List<string>();
         foreach (string dev in recorded)
         {
-            int rc = RunPowerCfgExitCode($"/deviceenablewake {ProcessIdentity.QuoteCommandLineArg(dev)}");
+            int rc = RunPowerCfgExitCode($"/deviceenablewake {PowerPolicyInfra.QuoteCommandLineArg(dev)}");
             if (rc != 0) failed.Add(dev);
             else logger.Info($"restored wake device={dev}");
         }
 
         if (failed.Count == 0) File.Delete(archivePath);
-        else AtomicFile.WriteTextAtomic(archivePath, JsonSerializer.Serialize(failed));
+        else PowerPolicyInfra.WriteTextAtomic(archivePath, JsonSerializer.Serialize(failed));
     }
 
-    private static void ReconcileLenovoSmartStandby(PolicyConfig cfg, RollingLogger logger)
-    {
-        const string keyPath = @"SOFTWARE\Lenovo\SmartStandby";
-        try
-        {
-            using var key = Registry.LocalMachine.OpenSubKey(keyPath, writable: true);
-            if (key == null) return;
-            int curOvertime = key.GetValue("HibernateIdleOvertime") is int o ? o : -1;
-            int curDaytime = key.GetValue("HibernateIdleDaytime") is int d ? d : -1;
-            int wantOvertime = cfg.LenovoAcHibernateMin;
-            int wantDaytime = (int)cfg.DcHibernateMin;
-            if (curOvertime != wantOvertime || curDaytime != wantDaytime)
-            {
-                key.SetValue("HibernateIdleOvertime", wantOvertime, RegistryValueKind.DWord);
-                key.SetValue("HibernateIdleDaytime", wantDaytime, RegistryValueKind.DWord);
-                logger.Info($"updated LenovoSmartStandby Overtime={wantOvertime} Daytime={wantDaytime}");
-            }
-        }
-        catch { }
-    }
-
-    private static void WriteHeartbeat(string statusFile, string repoRoot, long creationFt, bool caffeine)
+    private static void WriteHeartbeat(string statusFile, string repoRoot, long creationFt, bool caffeine, bool enabled)
     {
         var snap = PowerNativeInterop.GetSnapshot();
         var payload = new
@@ -380,20 +380,21 @@ internal static class Program
             pid = Environment.ProcessId,
             creationFileTimeUtc = creationFt,
             updatedUtc = DateTimeOffset.UtcNow.ToString("O"),
-            repoRoot = RepoLocator.CanonicalizePath(repoRoot),
+            repoRoot = PowerPolicyInfra.CanonicalizePath(repoRoot),
+            enabled,
             caffeine,
             held = snap.Held,
             lid = snap.Lid,
             display = snap.DisplayState,
             host = "PowerPolicyHost.exe"
         };
-        AtomicFile.WriteTextAtomic(statusFile, JsonSerializer.Serialize(payload));
+        PowerPolicyInfra.WriteTextAtomic(statusFile, JsonSerializer.Serialize(payload));
     }
 
     private static List<string> LoadStringList(string path)
     {
         if (!File.Exists(path)) return [];
-        try { return JsonSerializer.Deserialize<List<string>>(AtomicFile.ReadTextBounded(path, 65536)) ?? []; }
+        try { return JsonSerializer.Deserialize<List<string>>(PowerPolicyInfra.ReadTextBounded(path, 65536)) ?? []; }
         catch { return []; }
     }
 
@@ -411,9 +412,18 @@ internal static class Program
             };
             using var p = Process.Start(psi);
             if (p == null) return "";
-            string output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(5000);
-            return output;
+            using var cts = new CancellationTokenSource(5000);
+            try
+            {
+                string output = p.StandardOutput.ReadToEndAsync(cts.Token).GetAwaiter().GetResult();
+                p.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
+                return output;
+            }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return "";
+            }
         }
         catch { return ""; }
     }
@@ -431,7 +441,11 @@ internal static class Program
             };
             using var p = Process.Start(psi);
             if (p == null) return 1;
-            p.WaitForExit(5000);
+            if (!p.WaitForExit(5000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return 1;
+            }
             return p.ExitCode;
         }
         catch { return 1; }
@@ -441,13 +455,18 @@ internal static class Program
     {
         if (!string.IsNullOrWhiteSpace(configArg) && File.Exists(configArg))
             return configArg;
-        string besideExe = Path.Combine(AppContext.BaseDirectory, "config.toml");
-        if (File.Exists(besideExe))
-            return besideExe;
         if (!string.IsNullOrWhiteSpace(repoArg))
-            return Path.Combine(repoArg, "tools", "power-policy", "config.toml");
-        string? repo = RepoLocator.FindRepositoryRoot();
-        return repo != null ? Path.Combine(repo, "tools", "power-policy", "config.toml") : besideExe;
+        {
+            string repoCfg = Path.Combine(repoArg, "tools", "power-policy", "config.toml");
+            if (File.Exists(repoCfg)) return repoCfg;
+        }
+        string? repo = PowerPolicyInfra.FindRepositoryRoot();
+        if (repo != null)
+        {
+            string discoveredCfg = Path.Combine(repo, "tools", "power-policy", "config.toml");
+            if (File.Exists(discoveredCfg)) return discoveredCfg;
+        }
+        return Path.Combine(AppContext.BaseDirectory, "config.toml");
     }
 
     private static string? GetArgValue(string[] args, string flag)

@@ -22,6 +22,7 @@ internal sealed class ThemeHostedService : IDisposable
     private readonly IntPtr _hwnd;
     private readonly ThemeSchedulerEngine _engine;
     private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _reconcileGate = new(1, 1);
     private readonly Timer _transitionTimer;
     private bool _wtsRegistered;
     private bool _disposed;
@@ -110,8 +111,13 @@ internal sealed class ThemeHostedService : IDisposable
     private async Task ReconcileAndArmAsync(string reason)
     {
         if (_disposed || _cts.IsCancellationRequested) return;
+        bool entered = false;
         try
         {
+            await _reconcileGate.WaitAsync(_cts.Token);
+            entered = true;
+            if (_disposed || _cts.IsCancellationRequested) return;
+
             if (_engine.IsEnabled())
             {
                 var res = await _engine.ReconcileCurrentAsync(force: false, _cts.Token);
@@ -140,6 +146,10 @@ internal sealed class ThemeHostedService : IDisposable
             if (!_disposed)
                 _transitionTimer.Change(TimeSpan.FromMinutes(15), Timeout.InfiniteTimeSpan);
         }
+        finally
+        {
+            if (entered) _reconcileGate.Release();
+        }
     }
 
     public void Dispose()
@@ -154,6 +164,7 @@ internal sealed class ThemeHostedService : IDisposable
             _wtsRegistered = false;
         }
         _cts.Dispose();
+        _reconcileGate.Dispose();
     }
 
     [DllImport("wtsapi32.dll", SetLastError = true)]

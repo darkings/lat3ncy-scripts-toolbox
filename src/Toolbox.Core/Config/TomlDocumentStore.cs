@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Lat3ncyToolbox.Core.SystemInfra;
@@ -12,6 +13,11 @@ namespace Lat3ncyToolbox.Core.Config;
 /// </summary>
 public static partial class TomlDocumentStore
 {
+    private static readonly JsonSerializerOptions RelaxedJson = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     public sealed record Entry(string Key, object Value, int StartLine, int EndLine);
 
     public sealed class TomlDocument
@@ -77,13 +83,20 @@ public static partial class TomlDocumentStore
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('#'))
                 continue;
 
-            if (trimmed.StartsWith('[') && !trimmed.StartsWith("[["))
+            if (trimmed.StartsWith("[["))
+            {
+                currentSection = "\0__array_table__";
+                continue;
+            }
+            if (trimmed.StartsWith('['))
             {
                 int close = trimmed.IndexOf(']');
                 if (close > 1)
                     currentSection = trimmed[1..close].Trim();
                 continue;
             }
+            if (currentSection == "\0__array_table__")
+                continue;
 
             int eq = FindTopLevelEquals(lines[i]);
             if (eq <= 0)
@@ -209,11 +222,20 @@ public static partial class TomlDocumentStore
             int i => i.ToString(CultureInfo.InvariantCulture),
             long l => l.ToString(CultureInfo.InvariantCulture),
             double d => d.ToString(CultureInfo.InvariantCulture),
-            string s => literalBackslashStrings ? $"\"{s}\"" : JsonSerializer.Serialize(s),
-            IEnumerable<string> arr => "[" + string.Join(", ", arr.Select(x => literalBackslashStrings ? $"\"{x}\"" : JsonSerializer.Serialize(x))) + "]",
+            string s => SerializeString(s, literalBackslashStrings),
+            IEnumerable<string> arr => "[" + string.Join(", ", arr.Select(x => SerializeString(x, literalBackslashStrings))) + "]",
             IReadOnlyDictionary<string, int> map => "{ " + string.Join(", ", map.Select(kv => $"{kv.Key} = {kv.Value}")) + " }",
-            _ => JsonSerializer.Serialize(value)
+            _ => JsonSerializer.Serialize(value, RelaxedJson)
         };
+
+    private static string SerializeString(string s, bool literalBackslashStrings)
+    {
+        if (!literalBackslashStrings)
+            return JsonSerializer.Serialize(s, RelaxedJson);
+        if (s.Contains('"') || s.Contains('\r') || s.Contains('\n'))
+            throw new ArgumentException("Literal TOML string cannot contain quotes or newlines.");
+        return $"\"{s}\"";
+    }
 
     private static int FindSectionHeaderLine(List<string> lines, string section)
     {
@@ -406,15 +428,33 @@ public static partial class TomlDocumentStore
         {
             if (s[i] == '\\' && i + 1 < s.Length)
             {
-                i++;
-                sb.Append(s[i] switch
+                char next = s[i + 1];
+                if (next == 'u' && i + 5 < s.Length
+                    && int.TryParse(s.AsSpan(i + 2, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int u16))
                 {
+                    sb.Append((char)u16);
+                    i += 5;
+                    continue;
+                }
+                if (next == 'U' && i + 9 < s.Length
+                    && int.TryParse(s.AsSpan(i + 2, 8), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int u32)
+                    && u32 >= 0 && u32 <= 0x10FFFF && u32 is not (>= 0xD800 and <= 0xDFFF))
+                {
+                    sb.Append(char.ConvertFromUtf32(u32));
+                    i += 9;
+                    continue;
+                }
+                i++;
+                sb.Append(next switch
+                {
+                    'b' => '\b',
+                    'f' => '\f',
                     'n' => '\n',
                     'r' => '\r',
                     't' => '\t',
                     '\\' => '\\',
                     '"' => '"',
-                    _ => s[i]
+                    _ => next
                 });
             }
             else sb.Append(s[i]);

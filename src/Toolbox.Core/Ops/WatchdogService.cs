@@ -24,21 +24,43 @@ public sealed class WatchdogService
     }
 
     public string RepoHash => RepoLocator.ComputeRepoHashHex(_repoRoot, 16);
-    public string AhkInstanceMutexName => $"Local\\Lat3ncyToolbox-AHK-{RepoHash}";
-    public string DeployLeaseMutexName => $"Local\\Lat3ncyToolbox-Deploy-{RepoHash}";
+    public string InstanceHash => RepoLocator.ComputeInstanceHashHex(_repoRoot);
+    public string AhkInstanceMutexName => $"Local\\Lat3ncyToolboxInstance-{InstanceHash}";
+    public string DeployLeaseMutexName => $"Local\\Lat3ncyToolboxInstance-{InstanceHash}-Deployment";
 
     public bool IsDeployLeaseHeld()
     {
+        Mutex? mutex = null;
+        bool owned = false;
         try
         {
-            if (Mutex.TryOpenExisting(DeployLeaseMutexName, out var m))
-            {
-                m.Dispose();
-                return true;
-            }
+            if (!Mutex.TryOpenExisting(DeployLeaseMutexName, out mutex) || mutex == null)
+                return false;
+            try { owned = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { owned = true; }
+            return !owned;
         }
-        catch { }
-        return false;
+        catch (UnauthorizedAccessException)
+        {
+            // Lease exists in kernel namespace and is held by a higher-IL process.
+            return true;
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (owned && mutex != null)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+            mutex?.Dispose();
+        }
     }
 
     public bool IsAhkRunning()
@@ -50,9 +72,21 @@ public sealed class WatchdogService
                 m.Dispose();
                 return true;
             }
+            return false;
         }
-        catch { }
-        return false;
+        catch (UnauthorizedAccessException)
+        {
+            // Mutex exists in kernel namespace and is owned by a higher-IL main.ahk process.
+            return true;
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public ResidentStatus CheckPowerPolicyHeartbeat(string? customStatusFile = null)
@@ -75,6 +109,16 @@ public sealed class WatchdogService
             TimeSpan age = DateTimeOffset.UtcNow - updatedUtc.ToUniversalTime();
             if (age > TimeSpan.FromSeconds(45) || age < TimeSpan.FromMinutes(-5))
                 return new ResidentStatus("powerPolicy", "not-running", pid, "stale_heartbeat");
+
+            if (root.TryGetProperty("repoRoot", out var rrEl) && rrEl.ValueKind == JsonValueKind.String)
+            {
+                string hbRepo = rrEl.GetString() ?? "";
+                if (!string.IsNullOrWhiteSpace(hbRepo)
+                    && !string.Equals(RepoLocator.CanonicalizePath(hbRepo), _repoRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ResidentStatus("powerPolicy", "not-running", pid, "repo_mismatch");
+                }
+            }
 
             if (createdFt > 0)
             {
@@ -103,7 +147,42 @@ public sealed class WatchdogService
             Path.Combine(userProfile, "scoop", "apps", "autohotkey", "current", "v2", "AutoHotkey64.exe"),
             Path.Combine(userProfile, "scoop", "apps", "autohotkey", "current", "v2", "AutoHotkeyU64.exe")
         ];
-        return candidates.FirstOrDefault(File.Exists);
+        string? direct = candidates.FirstOrDefault(File.Exists);
+        if (direct != null) return direct;
+
+        try
+        {
+            string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrWhiteSpace(pathEnv))
+            {
+                foreach (string dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    foreach (string exe in new[] { "AutoHotkey64.exe", "AutoHotkeyU64.exe" })
+                    {
+                        string p = Path.Combine(dir, exe);
+                        if (File.Exists(p)) return p;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AutoHotkey");
+            string? installDir = key?.GetValue("InstallDir") as string;
+            if (!string.IsNullOrWhiteSpace(installDir))
+            {
+                foreach (string exe in new[] { "AutoHotkey64.exe", "AutoHotkeyU64.exe" })
+                {
+                    string p = Path.Combine(installDir, "v2", exe);
+                    if (File.Exists(p)) return p;
+                }
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     public bool StartAhk()

@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.SystemInfra;
 using Microsoft.UI.Dispatching;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -12,12 +14,19 @@ internal sealed class ToolboxTray : IDisposable
 {
     const uint CallbackMessage = 0x8000 + 84;
     const uint IconId = 1;
+    const uint MF_STRING = 0x0000;
+    const uint MF_GRAYED = 0x0001;
+    const uint MF_CHECKED = 0x0008;
+    const uint MF_SEPARATOR = 0x0800;
     readonly IntPtr _owner;
     readonly Action _openSettings;
     readonly Func<uint, bool>? _notifyOverride;
     readonly CancellationTokenSource _lifetime = new();
     readonly int _ownerThread = Environment.CurrentManagedThreadId;
+    readonly DispatcherQueue _dispatcher;
     readonly DispatcherQueueTimer _timer;
+    readonly string? _repoRoot;
+    readonly FileSystemWatcher? _watcher;
     readonly uint _taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
     IntPtr _black, _white;
     bool _shown, _dark, _version4, _disposed, _refreshing;
@@ -28,12 +37,44 @@ internal sealed class ToolboxTray : IDisposable
     public ToolboxTray(IntPtr owner, Action openSettings, DispatcherQueue dispatcher, Func<uint, bool>? notifyOverride = null)
     {
         _owner = owner; _openSettings = openSettings;
+        _dispatcher = dispatcher;
         _notifyOverride = notifyOverride;
+        _repoRoot = RepoLocator.FindRepositoryRoot();
         _timer = dispatcher.CreateTimer();
-        _timer.Interval = TimeSpan.FromSeconds(1);
+        _timer.Interval = TimeSpan.FromMilliseconds(300);
+        _timer.IsRepeating = false;
         _timer.Tick += async (_, _) => await RefreshPreferencesAsync();
-        _timer.Start();
+        if (_repoRoot != null)
+        {
+            try
+            {
+                _watcher = new FileSystemWatcher(_repoRoot, ".toolbox-controls.json")
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size
+                };
+                _watcher.Changed += (_, _) => SchedulePreferenceRefresh();
+                _watcher.Created += (_, _) => SchedulePreferenceRefresh();
+                _watcher.Deleted += (_, _) => SchedulePreferenceRefresh();
+                _watcher.Renamed += (_, _) => SchedulePreferenceRefresh();
+                _watcher.EnableRaisingEvents = true;
+            }
+            catch (Exception ex)
+            {
+                HudLog.Line("toolbox-tray=watcher-unavailable kind=" + ex.GetType().Name);
+            }
+        }
         _ = InitializeAsync();
+    }
+
+    void SchedulePreferenceRefresh()
+    {
+        if (_disposed) return;
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            _timer.Stop();
+            _timer.Start();
+        });
     }
 
     void CheckThread()
@@ -81,7 +122,7 @@ internal sealed class ToolboxTray : IDisposable
         CheckThread(); _refreshing = true;
         try
         {
-            string? root = FindRepository();
+            string? root = _repoRoot;
             if (root == null) return;
             string path = Path.Combine(root, ".toolbox-controls.json");
             string text = "";
@@ -188,14 +229,27 @@ internal sealed class ToolboxTray : IDisposable
         if (menu == IntPtr.Zero) return;
         try
         {
-            AppendMenuW(menu, 0, new UIntPtr(1), "打开工具箱设置");
-            AppendMenuW(menu, 0x0800, UIntPtr.Zero, "");
-            AppendMenuW(menu, 0, new UIntPtr(10), "场景：工作模式");
-            AppendMenuW(menu, 0, new UIntPtr(11), "场景：演示模式");
-            AppendMenuW(menu, 0, new UIntPtr(12), "场景：游戏模式");
-            AppendMenuW(menu, 0, new UIntPtr(13), "场景：恢复切换前");
-            AppendMenuW(menu, 0x0800, UIntPtr.Zero, "");
-            AppendMenuW(menu, 0, new UIntPtr(2), "隐藏主托盘图标");
+            string activeScene = "";
+            bool canRestore = false;
+            if (_repoRoot != null)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(SceneProfileService.GetSnapshotJson(_repoRoot));
+                    activeScene = doc.RootElement.TryGetProperty("active", out var aEl) ? aEl.GetString() ?? "" : "";
+                    canRestore = doc.RootElement.TryGetProperty("can_restore", out var rEl) && rEl.GetBoolean();
+                }
+                catch { }
+            }
+
+            AppendMenuW(menu, MF_STRING, new UIntPtr(1), "打开工具箱设置");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
+            AppendMenuW(menu, MF_STRING | (activeScene == "work" ? MF_CHECKED : 0u), new UIntPtr(10), "场景：工作模式");
+            AppendMenuW(menu, MF_STRING | (activeScene == "presentation" ? MF_CHECKED : 0u), new UIntPtr(11), "场景：演示模式");
+            AppendMenuW(menu, MF_STRING | (activeScene == "gaming" ? MF_CHECKED : 0u), new UIntPtr(12), "场景：游戏模式");
+            AppendMenuW(menu, MF_STRING | (canRestore ? 0u : MF_GRAYED), new UIntPtr(13), "场景：恢复切换前");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
+            AppendMenuW(menu, MF_STRING, new UIntPtr(2), "隐藏主托盘图标");
             SetForegroundWindow(_owner);
             uint command = TrackPopupMenu(menu, 0x100 | 0x80, point.X, point.Y, 0, _owner, IntPtr.Zero);
             PostMessageW(_owner, 0, IntPtr.Zero, IntPtr.Zero);
@@ -213,7 +267,7 @@ internal sealed class ToolboxTray : IDisposable
     {
         try
         {
-            string? root = FindRepository();
+            string? root = _repoRoot;
             if (root == null) return;
             await Task.Run(() => scene == "restore"
                 ? SceneProfileService.RestoreJson(root)
@@ -222,7 +276,11 @@ internal sealed class ToolboxTray : IDisposable
         }
         catch (Exception ex)
         {
-            if (!_disposed) HudLog.Line("toolbox-tray=scene-failed kind=" + ex.GetType().Name);
+            if (!_disposed)
+            {
+                HudLog.Line("toolbox-tray=scene-failed kind=" + ex.GetType().Name);
+                try { ToastService.Show("场景切换失败", ex.Message); } catch { }
+            }
         }
     }
 
@@ -254,6 +312,10 @@ internal sealed class ToolboxTray : IDisposable
     {
         if (_disposed) return;
         CheckThread(); _disposed = true; _ready = false; _lifetime.Cancel(); _timer.Stop();
+        if (_watcher != null)
+        {
+            try { _watcher.EnableRaisingEvents = false; _watcher.Dispose(); } catch { }
+        }
         if (_shown) { Notify(2); _shown = false; }
         DestroyIcons();
         _lifetime.Dispose();

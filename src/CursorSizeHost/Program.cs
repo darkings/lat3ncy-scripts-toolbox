@@ -59,6 +59,7 @@ internal static class Program
     private static int _animTarget;
     private static WndProcDelegate? _wndProcPin;
     private static readonly ManualResetEventSlim StopEvent = new(false);
+    private static readonly ManualResetEventSlim HwndReady = new(false);
 
     [STAThread]
     public static int Main(string[] args)
@@ -83,7 +84,7 @@ internal static class Program
             && System.Text.RegularExpressions.Regex.IsMatch(pipeArg, @"^Lat3ncyFindMouse-[A-Za-z0-9_-]{1,64}$")
             ? pipeArg
             : $"Lat3ncyFindMouse-{repoHash}";
-        string mutexName = GetArgValue(args, "--owner-mutex") ?? $"Local\\Lat3ncyToolbox-AHK-{repoHash}";
+        string mutexName = GetArgValue(args, "--owner-mutex") ?? $"Local\\Lat3ncyToolboxInstance-{RepoLocator.ComputeInstanceHashHex(repoRoot)}";
         int parentPid = int.TryParse(GetArgValue(args, "--owner-pid"), out int p) ? p : 0;
 
         using var instanceMutex = new Mutex(true, $"Local\\Lat3ncyFindMouseHost-{repoHash}", out bool created);
@@ -121,7 +122,11 @@ internal static class Program
                 uint wait = WaitForMultipleObjects((uint)handles.Count, handles.ToArray(), false, 0xFFFFFFFF);
                 // Any handle signaled (stop, parent exited, or mutex abandoned/released) -> gracefully exit & restore
                 if (wait != 0)
+                {
+                    StopEvent.Set();
+                    HwndReady.Wait(TimeSpan.FromSeconds(3));
                     PostActorMessage(WM_APP_STOP);
+                }
             }
         }
         finally
@@ -158,9 +163,13 @@ internal static class Program
                 if (StopEvent.IsSet) break;
                 waitTask.GetAwaiter().GetResult();
 
-                // Read bounded command line (max 256 bytes)
+                // Read bounded command line (max 256 bytes) with 1s timeout so a stalled client cannot wedge the server
                 byte[] buf = new byte[256];
-                int read = server.Read(buf, 0, buf.Length);
+                int read;
+                using (var readCts = new CancellationTokenSource(1000))
+                {
+                    read = server.ReadAsync(buf, 0, buf.Length, readCts.Token).GetAwaiter().GetResult();
+                }
                 if (read <= 0) continue;
                 string cmd = Encoding.UTF8.GetString(buf, 0, read).Trim().Split('\n')[0].Trim().ToLowerInvariant();
                 string reply = HandleControlCommand(cmd);
@@ -211,7 +220,13 @@ internal static class Program
 
         IntPtr hwnd = CreateWindowExW(0, className, className, 0, 0, 0, 0, 0, new IntPtr(-3) /* HWND_MESSAGE */, IntPtr.Zero, hInstance, IntPtr.Zero);
         Volatile.Write(ref _rawHwnd, hwnd);
-        if (hwnd == IntPtr.Zero) return;
+        HwndReady.Set();
+        if (hwnd == IntPtr.Zero || StopEvent.IsSet)
+        {
+            if (hwnd != IntPtr.Zero) DestroyWindow(hwnd);
+            Volatile.Write(ref _rawHwnd, IntPtr.Zero);
+            return;
+        }
 
         var rid = new RAWINPUTDEVICE
         {
@@ -412,7 +427,11 @@ internal static class Program
         if (loaded == IntPtr.Zero) return IntPtr.Zero;
         IntPtr copy = CopyIcon(loaded);
         if (hasFile && copy != IntPtr.Zero)
+        {
+            if (CursorCache.TryGetValue(key, out var old) && old.Handle != IntPtr.Zero && old.Handle != loaded)
+                DestroyCursor(old.Handle);
             CursorCache[key] = (mtime, loaded);
+        }
         return copy != IntPtr.Zero ? copy : loaded;
     }
 

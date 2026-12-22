@@ -91,6 +91,9 @@ if ([string]::IsNullOrWhiteSpace($selectedKey) -and $cfg.Profiles.Count -gt 0) {
 if ([string]::IsNullOrWhiteSpace($selectedKey)) {
   throw "未配置 RDP Profile，请在 $profilesToml 中添加 [profiles.<name>]"
 }
+if ($selectedKey -notmatch '^[a-z0-9_-]{1,64}$') {
+  throw "无效的 RDP Profile 名称: '$selectedKey'"
+}
 
 $profile = $null
 if ($cfg.Profiles.ContainsKey($selectedKey)) {
@@ -113,7 +116,13 @@ if ($cfg.Profiles.ContainsKey($selectedKey)) {
 $rdpFile = if ([System.IO.Path]::IsPathRooted($profile.rdp_file)) {
   $profile.rdp_file
 } else {
-  Join-Path $rdpDir $profile.rdp_file
+  $candidate = Join-Path $rdpDir $profile.rdp_file
+  $fullRdpDir = [System.IO.Path]::GetFullPath($rdpDir).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
+  $fullCandidate = [System.IO.Path]::GetFullPath($candidate)
+  if (-not $fullCandidate.StartsWith($fullRdpDir + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "RDP 配置路径超出允许目录: '$($profile.rdp_file)'"
+  }
+  $fullCandidate
 }
 
 if (-not (Test-Path -LiteralPath $rdpFile -PathType Leaf)) {

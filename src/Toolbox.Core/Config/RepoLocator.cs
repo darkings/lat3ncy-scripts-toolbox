@@ -39,6 +39,13 @@ public static class RepoLocator
         return hexLength > 0 && hexLength < hex.Length ? hex[..hexLength] : hex;
     }
 
+    /// <summary>
+    /// FNV-1a 32-bit hex digest matching `ToolboxInstance.Hash()` in `shared/notify/toolbox-instance.ahk`
+    /// and `Get-ToolboxInstanceHash` in `tools/startup/ToolboxProcess.ps1`.
+    /// </summary>
+    public static string ComputeInstanceHashHex(string repoRoot) =>
+        ComputeFnv1a32(CanonicalizePath(repoRoot).TrimEnd('\\', '/')).ToString("x8");
+
     public static uint ComputeFnv1a32(string text)
     {
         const uint offsetBasis = 2166136261u;

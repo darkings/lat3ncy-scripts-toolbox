@@ -6,6 +6,6 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Toolbox.Core\Toolbox.Core.csproj" />
+    <InternalsVisibleTo Include="Toolbox.Core.Tests" />
   </ItemGroup>
 </Project>

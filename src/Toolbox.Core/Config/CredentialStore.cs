@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.SystemInfra;
@@ -14,6 +15,9 @@ public static class CredentialStore
 {
     private const uint CRYPTPROTECT_UI_FORBIDDEN = 0x1;
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Lat3ncyToolbox.CredentialStore.v1");
+    private static readonly object CacheGate = new();
+    private static readonly Dictionary<string, (long LastWriteTicks, long Length, Dictionary<string, string> Values)> Cache =
+        new(StringComparer.OrdinalIgnoreCase);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DATA_BLOB
@@ -50,22 +54,46 @@ public static class CredentialStore
 
     public static Dictionary<string, string> LoadAll(string? vaultPath = null)
     {
-        string path = vaultPath ?? GetVaultPath();
+        string path = Path.GetFullPath(vaultPath ?? GetVaultPath());
         if (!File.Exists(path))
+        {
+            lock (CacheGate) Cache.Remove(path);
             return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        var fi = new FileInfo(path);
+        long mtime = fi.LastWriteTimeUtc.Ticks;
+        long len = fi.Length;
+        lock (CacheGate)
+        {
+            if (Cache.TryGetValue(path, out var hit) && hit.LastWriteTicks == mtime && hit.Length == len)
+                return new Dictionary<string, string>(hit.Values, StringComparer.Ordinal);
+        }
 
         byte[] encrypted = AtomicFile.ReadBytesBounded(path, 256 * 1024);
         if (encrypted.Length == 0)
             return new Dictionary<string, string>(StringComparer.Ordinal);
 
         byte[] plain = Unprotect(encrypted);
-        return JsonSerializer.Deserialize<Dictionary<string, string>>(plain)
-            ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(plain)
+                ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            lock (CacheGate)
+            {
+                Cache[path] = (mtime, len, new Dictionary<string, string>(dict, StringComparer.Ordinal));
+            }
+            return dict;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     public static void SaveAll(IReadOnlyDictionary<string, string> secrets, string? vaultPath = null)
     {
-        string path = vaultPath ?? GetVaultPath();
+        string path = Path.GetFullPath(vaultPath ?? GetVaultPath());
         var cleaned = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (k, v) in secrets)
         {
@@ -73,18 +101,55 @@ public static class CredentialStore
                 cleaned[k.Trim()] = v.Trim();
         }
         byte[] plain = JsonSerializer.SerializeToUtf8Bytes(cleaned);
-        byte[] encrypted = Protect(plain);
-        AtomicFile.WriteBytesAtomic(path, encrypted);
+        try
+        {
+            byte[] encrypted = Protect(plain);
+            WithVaultMutex(path, () =>
+            {
+                AtomicFile.WriteBytesAtomic(path, encrypted);
+                lock (CacheGate) Cache.Remove(path);
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     public static void SetSecret(string key, string value, string? vaultPath = null)
     {
-        var all = LoadAll(vaultPath);
-        if (string.IsNullOrWhiteSpace(value))
-            all.Remove(key);
-        else
-            all[key] = value.Trim();
-        SaveAll(all, vaultPath);
+        string path = Path.GetFullPath(vaultPath ?? GetVaultPath());
+        WithVaultMutex(path, () =>
+        {
+            var all = LoadAll(path);
+            if (string.IsNullOrWhiteSpace(value))
+                all.Remove(key);
+            else
+                all[key] = value.Trim();
+            SaveAll(all, path);
+        });
+    }
+
+    private static void WithVaultMutex(string fullPath, Action action)
+    {
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToLowerInvariant())))[..16];
+        using var mutex = new Mutex(false, $"Local\\Lat3ncyToolbox-CredVault-{hash}");
+        bool acquired = false;
+        try
+        {
+            try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired)
+                throw new TimeoutException("Timed out acquiring credential vault lock.");
+            action();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+        }
     }
 
     public static string? ResolveSecret(string key, string? envVarName = null, string? vaultPath = null)
@@ -118,8 +183,8 @@ public static class CredentialStore
         }
         finally
         {
-            FreeHGlobalBlob(inBlob);
-            FreeHGlobalBlob(entBlob);
+            ZeroAndFreeHGlobalBlob(inBlob);
+            ZeroAndFreeHGlobalBlob(entBlob);
             if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
         }
     }
@@ -140,9 +205,13 @@ public static class CredentialStore
         }
         finally
         {
-            FreeHGlobalBlob(inBlob);
-            FreeHGlobalBlob(entBlob);
-            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            ZeroAndFreeHGlobalBlob(inBlob);
+            ZeroAndFreeHGlobalBlob(entBlob);
+            if (outBlob.pbData != IntPtr.Zero)
+            {
+                ZeroNativeMemory(outBlob.pbData, outBlob.cbData);
+                LocalFree(outBlob.pbData);
+            }
         }
     }
 
@@ -153,8 +222,19 @@ public static class CredentialStore
         return new DATA_BLOB { cbData = bytes.Length, pbData = ptr };
     }
 
-    private static void FreeHGlobalBlob(DATA_BLOB blob)
+    private static void ZeroAndFreeHGlobalBlob(DATA_BLOB blob)
     {
-        if (blob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(blob.pbData);
+        if (blob.pbData == IntPtr.Zero) return;
+        ZeroNativeMemory(blob.pbData, blob.cbData);
+        Marshal.FreeHGlobal(blob.pbData);
+    }
+
+    private static void ZeroNativeMemory(IntPtr ptr, int length)
+    {
+        if (ptr == IntPtr.Zero || length <= 0) return;
+        unsafe
+        {
+            CryptographicOperations.ZeroMemory(new Span<byte>((void*)ptr, length));
+        }
     }
 }

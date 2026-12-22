@@ -47,6 +47,8 @@ internal sealed class HudHost : IDisposable
     ToolboxTray? _tray;
     CaretTrackerService? _caretTracker;
     ThemeHostedService? _themeHosted;
+    SceneAutoSwitchService? _sceneAutoSwitch;
+    Lat3ncyToolbox.Core.Ops.ToolboxRpcServer? _rpcServer;
     IslandSystemBackdrop? _islandBackdrop;
     Storyboard? _showStoryboard;
     Storyboard? _hideStoryboard;
@@ -143,6 +145,14 @@ internal sealed class HudHost : IDisposable
             catch (Exception error) { HudLog.Line("caret-tracker=init-failed kind=" + error.GetType().Name); }
             try { _themeHosted = new ThemeHostedService(_hwnd); }
             catch (Exception error) { HudLog.Line("theme-hosted=init-failed kind=" + error.GetType().Name); }
+            string? repo = Lat3ncyToolbox.Core.Config.RepoLocator.FindRepositoryRoot();
+            if (repo != null)
+            {
+                try { _sceneAutoSwitch = new SceneAutoSwitchService(repo); }
+                catch (Exception error) { HudLog.Line("scene-auto=init-failed kind=" + error.GetType().Name); }
+                try { _rpcServer = new Lat3ncyToolbox.Core.Ops.ToolboxRpcServer(repo); }
+                catch (Exception error) { HudLog.Line("rpc-server=init-failed kind=" + error.GetType().Name); }
+            }
         }
     }
 
@@ -345,6 +355,10 @@ internal sealed class HudHost : IDisposable
         _disposed = true;
         if (!_closing && _hwnd != IntPtr.Zero)
             try { CloseHud("dispose"); } catch { }
+        try { _rpcServer?.Dispose(); } catch { }
+        _rpcServer = null;
+        try { _sceneAutoSwitch?.Dispose(); } catch { }
+        _sceneAutoSwitch = null;
         try { _themeHosted?.Dispose(); } catch { }
         try { _caretTracker?.Dispose(); } catch { }
         try { _tray?.Dispose(); } catch { }
@@ -932,6 +946,14 @@ internal sealed class HudHost : IDisposable
         _panel = null;
         try { _settings?.CloseForShutdown(); } catch { }
         _settings = null;
+        try { _rpcServer?.Dispose(); } catch { }
+        _rpcServer = null;
+        try { _sceneAutoSwitch?.Dispose(); } catch { }
+        _sceneAutoSwitch = null;
+        try { _themeHosted?.Dispose(); } catch { }
+        _themeHosted = null;
+        try { _caretTracker?.Dispose(); } catch { }
+        _caretTracker = null;
         try { _tray?.Dispose(); } catch { }
         _tray = null;
         DetachIsland("close");

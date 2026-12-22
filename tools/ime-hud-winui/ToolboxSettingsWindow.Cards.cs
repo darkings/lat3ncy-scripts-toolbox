@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ops;
 using Lat3ncyToolbox.Core.SystemInfra;
 using Lat3ncyToolbox.Core.Theme;
 using Lat3ncyToolbox.Core.Translate;
@@ -199,6 +200,129 @@ internal sealed partial class ToolboxSettingsWindow
             Content = inner,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+    }
+
+    Expander CreateRdpProfilesCard()
+    {
+        var listPanel = new StackPanel { Spacing = 6 };
+        var feedback = SettingsUi.Hint("管理本机 resources/rdp/profiles.toml 中的远程桌面档案（不包含密码，凭据仍由 Windows 凭据管理器保存）。");
+        var nameBox = new TextBox { PlaceholderText = "档案 ID（如 office / home）", MinWidth = 140 };
+        var fileBox = new TextBox { PlaceholderText = ".rdp 文件路径（如 office.rdp）", MinWidth = 200 };
+        var titleBox = new TextBox { PlaceholderText = "窗口标题匹配（可选）", MinWidth = 150 };
+        var fullscreenCheck = new CheckBox { Content = "连接后全屏", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
+        var addBtn = new Button { Content = "添加档案" };
+
+        void RebuildList()
+        {
+            listPanel.Children.Clear();
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            var (_, profiles) = RdpProfileService.LoadProfiles(repo);
+            if (profiles.Count == 0)
+            {
+                listPanel.Children.Add(SettingsUi.Hint("暂无 RDP 档案，可在下方添加。"));
+                return;
+            }
+            foreach (var p in profiles)
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var label = new TextBlock
+                {
+                    Text = $"{(p.IsDefault ? "★ " : "")}{p.Name}  ·  {p.RdpFile}{(p.Fullscreen ? " · 全屏" : "")}",
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var connectBtn = new Button { Content = "连接" };
+                var defBtn = new Button { Content = "设为默认", IsEnabled = !p.IsDefault };
+                var delBtn = new Button { Content = "删除" };
+                string profileName = p.Name;
+                string profileFile = p.RdpFile;
+                string profileTitle = p.TitleMatch;
+                bool profileFs = p.Fullscreen;
+                int profileTimeout = p.ClipboardConsentTimeoutMs;
+
+                connectBtn.Click += (_, _) =>
+                {
+                    bool ok = RdpProfileService.LaunchProfile(repo, profileName, out string detail);
+                    feedback.Text = ok ? $"已启动 RDP：{profileName}" : $"启动失败：{detail}";
+                };
+                defBtn.Click += (_, _) =>
+                {
+                    try
+                    {
+                        RdpProfileService.SaveProfile(repo, profileName, profileFile, profileTitle, profileFs, profileTimeout, setAsDefault: true);
+                        feedback.Text = $"已将 {profileName} 设为默认 RDP 档案。";
+                        RebuildList();
+                    }
+                    catch (Exception ex) { feedback.Text = "更新失败：" + ex.Message; }
+                };
+                delBtn.Click += (_, _) =>
+                {
+                    try
+                    {
+                        RdpProfileService.DeleteProfile(repo, profileName);
+                        feedback.Text = $"已删除 RDP 档案：{profileName}";
+                        RebuildList();
+                    }
+                    catch (Exception ex) { feedback.Text = "删除失败：" + ex.Message; }
+                };
+                btns.Children.Add(connectBtn);
+                btns.Children.Add(defBtn);
+                btns.Children.Add(delBtn);
+                Grid.SetColumn(btns, 1);
+                row.Children.Add(label);
+                row.Children.Add(btns);
+                listPanel.Children.Add(row);
+            }
+        }
+
+        addBtn.Click += (_, _) =>
+        {
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            try
+            {
+                RdpProfileService.SaveProfile(
+                    repo,
+                    nameBox.Text,
+                    fileBox.Text,
+                    titleBox.Text,
+                    fullscreenCheck.IsChecked == true,
+                    2000,
+                    setAsDefault: false);
+                nameBox.Text = "";
+                fileBox.Text = "";
+                titleBox.Text = "";
+                feedback.Text = "已保存 RDP 档案。";
+                RebuildList();
+            }
+            catch (Exception ex)
+            {
+                feedback.Text = "保存失败：" + ex.Message;
+            }
+        };
+
+        var addRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        addRow.Children.Add(nameBox);
+        addRow.Children.Add(fileBox);
+        addRow.Children.Add(titleBox);
+        addRow.Children.Add(fullscreenCheck);
+        addRow.Children.Add(addBtn);
+
+        RebuildList();
+        var inner = new StackPanel { Spacing = 8 };
+        inner.Children.Add(listPanel);
+        inner.Children.Add(addRow);
+        inner.Children.Add(feedback);
+        return new Expander
+        {
+            Header = "远程桌面（RDP 档案）",
+            Content = inner,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 8, 0, 0)
         };
     }
 }

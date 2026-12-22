@@ -292,8 +292,9 @@ internal sealed partial class ToolboxSettingsWindow : Window
                             () => PreferencesBridge.RunMaintenanceCenterAsync(_lifetime.Token),
                             () => PreferencesBridge.RequestMaintenanceCancelAsync(_lifetime.Token)).Root;
                         var transfer = CreateConfigTransferCard();
-                        form.Root.Children.Add(scenes); form.Root.Children.Add(transfer); form.Root.Children.Add(diagnostic); form.Root.Children.Add(maintenance);
-                        _searchSections["general:scenes"] = scenes; _searchSections["general:transfer"] = transfer; _searchSections["general:diagnostics"] = diagnostic; _searchSections["general:maintenance"] = maintenance;
+                        var rdpCard = CreateRdpProfilesCard();
+                        form.Root.Children.Add(scenes); form.Root.Children.Add(rdpCard); form.Root.Children.Add(transfer); form.Root.Children.Add(diagnostic); form.Root.Children.Add(maintenance);
+                        _searchSections["general:scenes"] = scenes; _searchSections["general:rdp"] = rdpCard; _searchSections["general:transfer"] = transfer; _searchSections["general:diagnostics"] = diagnostic; _searchSections["general:maintenance"] = maintenance;
                     }
                     form.Edited += () => Edited(page); _controlForms[page] = form; _pages[page] = form.Root;
                 }

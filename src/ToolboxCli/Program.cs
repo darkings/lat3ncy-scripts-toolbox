@@ -45,6 +45,8 @@ internal static class Program
                 "ocr-winrt" => await HandleOcrWinRtAsync(sub),
                 "credentials" => HandleCredentials(repo, sub),
                 "scene" => HandleScene(repo, sub),
+                "rdp" => HandleRdp(repo, sub),
+                "rpc-ping" => HandleRpcPing(repo),
                 "watchdog" => new WatchdogService(repo).RunWatchdogCycle(),
                 "start" => new WatchdogService(repo).StartAhk() ? 0 : 1,
                 "status" => HandleStatus(repo),
@@ -212,7 +214,7 @@ internal static class Program
         if (!string.IsNullOrWhiteSpace(outputFile))
         {
             string protocol = outcome.Ok
-                ? $"status=ok\nengine={outcome.Engine}\nsource={outcome.SourceLang}\ntarget={outcome.TargetLang}\ncached={(outcome.Cached ? 1 : 0)}\nfallback=none\ntext={outcome.Text}\n"
+                ? $"status=ok\nengine={outcome.Engine}\nsource={outcome.SourceLang}\ntarget={outcome.TargetLang}\ncached={(outcome.Cached ? 1 : 0)}\nfallback={(string.IsNullOrEmpty(outcome.FallbackFrom) ? "none" : outcome.FallbackFrom)}\ntext={outcome.Text}\n"
                 : $"status=error\ncode={outcome.ErrorCode ?? "internal"}\nengine={outcome.Engine}\nmessage={outcome.ErrorMessage ?? "翻译失败"}\ndetail={outcome.ErrorMessage ?? ""}\n";
             AtomicFile.WriteTextAtomic(outputFile, protocol);
             return 0;
@@ -329,6 +331,56 @@ internal static class Program
         return 2;
     }
 
+    private static int HandleRdp(string repo, string[] args)
+    {
+        string action = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
+        if (action == "list")
+        {
+            var (def, profiles) = RdpProfileService.LoadProfiles(repo);
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", default_profile = def, profiles }));
+            return 0;
+        }
+        if (action == "connect")
+        {
+            string? target = args.Length >= 2 ? args[1] : null;
+            bool ok = RdpProfileService.LaunchProfile(repo, target, out string detail);
+            Console.WriteLine(JsonSerializer.Serialize(new { status = ok ? "ok" : "error", detail }));
+            return ok ? 0 : 1;
+        }
+        if (action == "add")
+        {
+            string? name = GetOption(args, "--name");
+            string? file = GetOption(args, "--file");
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(file))
+                return 2;
+            string? title = GetOption(args, "--title");
+            bool fullscreen = !string.Equals(GetOption(args, "--fullscreen"), "false", StringComparison.OrdinalIgnoreCase);
+            bool setDefault = args.Contains("--default", StringComparer.OrdinalIgnoreCase);
+            RdpProfileService.SaveProfile(repo, name, file, title, fullscreen, 2000, setDefault);
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", name = name.Trim().ToLowerInvariant() }));
+            return 0;
+        }
+        if (action == "remove" && args.Length >= 2)
+        {
+            bool removed = RdpProfileService.DeleteProfile(repo, args[1]);
+            Console.WriteLine(JsonSerializer.Serialize(new { status = removed ? "ok" : "not_found", name = args[1] }));
+            return removed ? 0 : 1;
+        }
+        return 2;
+    }
+
+    private static int HandleRpcPing(string repo)
+    {
+        var (connected, resp) = ToolboxRpcClient.TryCall(repo, "ping", timeoutMs: 500);
+        if (!connected || string.IsNullOrWhiteSpace(resp))
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "unreachable" }));
+            return 1;
+        }
+        Console.WriteLine(resp);
+        return 0;
+    }
+
     private static int HandleStatus(string repo)
     {
         var wd = new WatchdogService(repo);
@@ -358,6 +410,6 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ocr-winrt|credentials|scene|watchdog|start|status|reveal|open> [options]");
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ocr-winrt|credentials|scene|rdp|rpc-ping|watchdog|start|status|reveal|open> [options]");
     }
 }

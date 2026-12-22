@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Audio;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.SystemInfra;
+using Lat3ncyToolbox.Core.Theme;
 
 namespace Lat3ncyToolbox.Core.Ops;
 
@@ -15,7 +17,6 @@ namespace Lat3ncyToolbox.Core.Ops;
 public static class SceneProfileService
 {
     private const int MaxStateBytes = 32768;
-    private static readonly object Gate = new();
 
     private static readonly JsonSerializerOptions CompactJson = new()
     {
@@ -27,6 +28,13 @@ public static class SceneProfileService
         string Label,
         string Description,
         IReadOnlyDictionary<string, bool> Overrides);
+
+    public sealed record SceneAutoRules(
+        bool AutoSwitchEnabled,
+        string[] GamingProcesses,
+        string[] PresentationProcesses,
+        bool LinkAudioOnScene,
+        bool LinkThemeOnScene);
 
     public static readonly SceneDefinition[] Scenes =
     [
@@ -113,26 +121,101 @@ public static class SceneProfileService
             status = "ok",
             version = 1,
             active = state.Active,
+            auto_applied = state.AutoApplied,
             can_restore = state.PreviousValues is { Count: > 0 },
             applied_utc = state.AppliedUtc,
             scenes = items
         }, CompactJson);
     }
 
-    public static string ApplySceneJson(string repoRoot, string sceneId)
+    public static SceneAutoRules GetRules(string repoRoot)
+    {
+        string path = RulesPath(repoRoot);
+        if (!File.Exists(path))
+            return new SceneAutoRules(false, [], [], false, false);
+        try
+        {
+            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(path, MaxStateBytes));
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object)
+                return new SceneAutoRules(false, [], [], false, false);
+
+            return new SceneAutoRules(
+                AutoSwitchEnabled: r.TryGetProperty("auto_switch_enabled", out var ae) && ae.ValueKind == JsonValueKind.True,
+                GamingProcesses: ReadNormalizedProcessArray(r, "gaming_processes"),
+                PresentationProcesses: ReadNormalizedProcessArray(r, "presentation_processes"),
+                LinkAudioOnScene: r.TryGetProperty("link_audio_on_scene", out var la) && la.ValueKind == JsonValueKind.True,
+                LinkThemeOnScene: r.TryGetProperty("link_theme_on_scene", out var lt) && lt.ValueKind == JsonValueKind.True);
+        }
+        catch
+        {
+            return new SceneAutoRules(false, [], [], false, false);
+        }
+    }
+
+    public static void SaveRules(string repoRoot, SceneAutoRules rules)
+    {
+        var payload = new
+        {
+            version = 1,
+            auto_switch_enabled = rules.AutoSwitchEnabled,
+            gaming_processes = NormalizeProcessList(rules.GamingProcesses),
+            presentation_processes = NormalizeProcessList(rules.PresentationProcesses),
+            link_audio_on_scene = rules.LinkAudioOnScene,
+            link_theme_on_scene = rules.LinkThemeOnScene
+        };
+        AtomicFile.WriteTextAtomic(RulesPath(repoRoot), JsonSerializer.Serialize(payload, CompactJson));
+    }
+
+    public static (string Action, string? SceneId) EvaluateAutoTrigger(string repoRoot, string? foregroundProcessName)
+    {
+        var rules = GetRules(repoRoot);
+        if (!rules.AutoSwitchEnabled)
+            return ("none", null);
+
+        string proc = NormalizeProcessName(foregroundProcessName);
+        string? matched = null;
+        if (!string.IsNullOrEmpty(proc))
+        {
+            if (rules.GamingProcesses.Contains(proc, StringComparer.OrdinalIgnoreCase))
+                matched = "gaming";
+            else if (rules.PresentationProcesses.Contains(proc, StringComparer.OrdinalIgnoreCase))
+                matched = "presentation";
+        }
+
+        var state = ReadState(repoRoot);
+        if (matched != null)
+        {
+            // Never override a manually selected scene.
+            if (!string.IsNullOrEmpty(state.Active) && !state.AutoApplied)
+                return ("none", null);
+            if (string.Equals(state.Active, matched, StringComparison.OrdinalIgnoreCase))
+                return ("none", null);
+            return ("apply", matched);
+        }
+
+        if (state.AutoApplied && !string.IsNullOrEmpty(state.Active))
+            return ("restore", null);
+        return ("none", null);
+    }
+
+    public static string ApplySceneJson(string repoRoot, string sceneId, bool autoTriggered = false)
     {
         var scene = Scenes.FirstOrDefault(s => string.Equals(s.Id, sceneId, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("invalid_scene");
 
-        lock (Gate)
+        WithSceneMutex(repoRoot, () =>
         {
             using var ctrlDoc = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repoRoot));
             string revision = ctrlDoc.RootElement.GetProperty("revision").GetString()!;
             var currentValues = ReadValuesDictionary(ctrlDoc.RootElement.GetProperty("values"));
 
             var state = ReadState(repoRoot);
-            // Preserve the original user baseline across chained scene switches.
-            var backup = state.PreviousValues is { Count: > 0 } ? state.PreviousValues : currentValues;
+            // Incremental baseline: record only keys touched by the scene, preserving user edits
+            // to unrelated hotkeys/modules across scene apply/restore cycles.
+            var backup = state.PreviousValues is { Count: > 0 }
+                ? new Dictionary<string, object>(state.PreviousValues, StringComparer.Ordinal)
+                : new Dictionary<string, object>(StringComparer.Ordinal);
 
             var changes = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (var (k, v) in scene.Overrides)
@@ -140,6 +223,8 @@ public static class SceneProfileService
                 // Hard safety invariant: never disable or rebind CapsLockIme base key.
                 if (k is "feature_CapsLockIme_enabled" or "hotkey_CapsLockIme_enabled" or "binding_CapsLockIme")
                     continue;
+                if (!backup.ContainsKey(k) && currentValues.TryGetValue(k, out var curVal))
+                    backup[k] = curVal;
                 changes[k] = v;
             }
             changes["feature_CapsLockIme_enabled"] = true;
@@ -148,15 +233,31 @@ public static class SceneProfileService
             // Validate conflicts & write atomically via ControlsBridgeService.
             ControlsBridgeService.ApplyRequestJson(repoRoot, new { revision, changes });
 
-            WriteState(repoRoot, scene.Id, backup, DateTimeOffset.UtcNow.ToString("O"));
+            WriteState(repoRoot, scene.Id, backup, DateTimeOffset.UtcNow.ToString("O"), autoTriggered);
+        });
+
+        // Best-effort linked actions (audio / theme) outside the controls mutex.
+        try
+        {
+            var rules = GetRules(repoRoot);
+            if (rules.LinkAudioOnScene && string.Equals(scene.Id, "gaming", StringComparison.Ordinal))
+                new AudioSwitcherService(repoRoot).EnsureHeadset();
+            if (rules.LinkThemeOnScene)
+            {
+                if (string.Equals(scene.Id, "gaming", StringComparison.Ordinal))
+                    WindowsColorModeService.ApplyColorMode(ThemeMode.Dark, switchApps: true, switchSystem: false);
+                else if (string.Equals(scene.Id, "presentation", StringComparison.Ordinal))
+                    WindowsColorModeService.ApplyColorMode(ThemeMode.Light, switchApps: true, switchSystem: false);
+            }
         }
+        catch { }
 
         return GetSnapshotJson(repoRoot);
     }
 
     public static string RestoreJson(string repoRoot)
     {
-        lock (Gate)
+        WithSceneMutex(repoRoot, () =>
         {
             var state = ReadState(repoRoot);
             if (state.PreviousValues == null || state.PreviousValues.Count == 0)
@@ -173,19 +274,59 @@ public static class SceneProfileService
             }
 
             ControlsBridgeService.ApplyRequestJson(repoRoot, new { revision, changes = restoreChanges });
-            WriteState(repoRoot, "", null, "");
-        }
+            WriteState(repoRoot, "", null, "", false);
+        });
 
         return GetSnapshotJson(repoRoot);
     }
 
-    private sealed record SceneState(string Active, Dictionary<string, object>? PreviousValues, string AppliedUtc);
+    private static string[] ReadNormalizedProcessArray(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.Array)
+            return [];
+        return NormalizeProcessList(el.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? ""));
+    }
+
+    private static string[] NormalizeProcessList(IEnumerable<string> raw) =>
+        raw.Select(NormalizeProcessName).Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static string NormalizeProcessName(string? name)
+    {
+        string n = name?.Trim().ToLowerInvariant() ?? "";
+        if (n.EndsWith(".exe", StringComparison.Ordinal))
+            n = n[..^4];
+        return n;
+    }
+
+    private static void WithSceneMutex(string repoRoot, Action action)
+    {
+        string repoHash = RepoLocator.ComputeRepoHashHex(repoRoot, 16);
+        using var mutex = new Mutex(false, $"Local\\Lat3ncyToolbox-Scene-{repoHash}");
+        bool acquired = false;
+        try
+        {
+            try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired)
+                throw new TimeoutException("scene_mutex_timeout");
+            action();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+        }
+    }
+
+    private sealed record SceneState(string Active, Dictionary<string, object>? PreviousValues, string AppliedUtc, bool AutoApplied);
 
     private static SceneState ReadState(string repoRoot)
     {
         string path = StatePath(repoRoot);
         if (!File.Exists(path))
-            return new SceneState("", null, "");
+            return new SceneState("", null, "", false);
         try
         {
             byte[] raw = AtomicFile.ReadBytesBounded(path, MaxStateBytes);
@@ -193,27 +334,29 @@ public static class SceneProfileService
             string text = Encoding.UTF8.GetString(raw, hasBom ? 3 : 0, raw.Length - (hasBom ? 3 : 0));
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return new SceneState("", null, "");
+            if (root.ValueKind != JsonValueKind.Object) return new SceneState("", null, "", false);
             string active = root.TryGetProperty("active", out var aEl) && aEl.ValueKind == JsonValueKind.String ? aEl.GetString() ?? "" : "";
             string applied = root.TryGetProperty("applied_utc", out var uEl) && uEl.ValueKind == JsonValueKind.String ? uEl.GetString() ?? "" : "";
+            bool autoApplied = root.TryGetProperty("auto_applied", out var aaEl) && aaEl.ValueKind == JsonValueKind.True;
             Dictionary<string, object>? prev = null;
             if (root.TryGetProperty("previous_values", out var pEl) && pEl.ValueKind == JsonValueKind.Object)
                 prev = ReadValuesDictionary(pEl);
-            return new SceneState(active, prev, applied);
+            return new SceneState(active, prev, applied, autoApplied);
         }
         catch
         {
-            return new SceneState("", null, "");
+            return new SceneState("", null, "", false);
         }
     }
 
-    private static void WriteState(string repoRoot, string active, Dictionary<string, object>? previousValues, string appliedUtc)
+    private static void WriteState(string repoRoot, string active, Dictionary<string, object>? previousValues, string appliedUtc, bool autoApplied)
     {
         string path = StatePath(repoRoot);
         var payload = new
         {
             version = 1,
             active,
+            auto_applied = autoApplied,
             applied_utc = appliedUtc,
             previous_values = previousValues
         };
@@ -236,4 +379,7 @@ public static class SceneProfileService
 
     private static string StatePath(string repoRoot) =>
         Path.Combine(RepoLocator.GetStateDirectory(repoRoot), "scene-profile.json");
+
+    private static string RulesPath(string repoRoot) =>
+        Path.Combine(RepoLocator.GetStateDirectory(repoRoot), "scene-rules.json");
 }

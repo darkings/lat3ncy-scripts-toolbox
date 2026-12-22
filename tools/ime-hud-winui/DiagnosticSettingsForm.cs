@@ -13,22 +13,27 @@ internal sealed class DiagnosticSettingsForm
     public Expander Root { get; }
     readonly Button _refresh = new() { Content = "刷新状态", HorizontalAlignment = HorizontalAlignment.Left };
     readonly Button _doctor = new() { Content = "深度体检", HorizontalAlignment = HorizontalAlignment.Left };
-    readonly TextBlock _summary = SettingsUi.Hint("按刷新检查当前仓库的后台进程。不读取正文或密钥，不连接设备。氛围灯仅检查进程，不验证实际灯光。未运行或无法读取会分别标记。");
+    readonly Button _copyDoctor = new() { Content = "复制体检摘要", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
+    readonly TextBlock _summary = SettingsUi.Hint("按「刷新状态」检查后台进程，按「深度体检」校验二进制、常驻进程（含 RGB）、RPC、PowerPolicy 主体与同步、Python 3.14、TOML 及 DPAPI 保险库。不读取或导出任何密钥与正文。");
     readonly StackPanel _rows = new() { Spacing = 4 };
     readonly StackPanel _doctorRows = new() { Spacing = 4 };
     readonly CancellationToken _lifetime;
+    DoctorReport? _lastReport;
     public DiagnosticSettingsForm(CancellationToken lifetime)
     {
         _lifetime = lifetime;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(_refresh);
         buttons.Children.Add(_doctor);
+        buttons.Children.Add(_copyDoctor);
         var content = new StackPanel { Spacing = 12 }; content.Children.Add(_summary); content.Children.Add(buttons); content.Children.Add(_rows); content.Children.Add(_doctorRows);
-        Root = new Expander { Header = "运行状态与版本", Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        Root = new Expander { Header = "运行状态与版本", Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 0) };
         AutomationProperties.SetName(_refresh, "刷新工具箱运行状态");
         AutomationProperties.SetName(_doctor, "运行工具箱深度体检");
+        AutomationProperties.SetName(_copyDoctor, "复制脱敏体检摘要");
         _refresh.Click += async (_, _) => await RefreshAsync();
         _doctor.Click += async (_, _) => await RunDoctorAsync();
+        _copyDoctor.Click += (_, _) => CopyDoctorSummary();
     }
     async Task RefreshAsync()
     {
@@ -63,6 +68,8 @@ internal sealed class DiagnosticSettingsForm
             string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
             DoctorReport report = await Task.Run(() => ToolboxDoctorService.Run(repo, probeRpc: false), _lifetime);
             if (_lifetime.IsCancellationRequested) return;
+            _lastReport = report;
+            _copyDoctor.IsEnabled = true;
             _doctorRows.Children.Clear();
             foreach (var check in report.Checks)
             {
@@ -73,14 +80,32 @@ internal sealed class DiagnosticSettingsForm
                     "fail" => "异常",
                     _ => "信息"
                 };
+                string brushKey = check.Status switch
+                {
+                    "ok" => "SystemFillColorSuccessBrush",
+                    "warn" => "SystemFillColorCautionBrush",
+                    "fail" => "SystemFillColorCriticalBrush",
+                    _ => "TextFillColorSecondaryBrush"
+                };
+                var badge = new TextBlock { Text = statusText, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+                if (Application.Current.Resources.TryGetValue(brushKey, out object? res) && res is Microsoft.UI.Xaml.Media.Brush brush)
+                    badge.Foreground = brush;
                 string description = string.IsNullOrEmpty(check.Detail) ? check.Summary : check.Summary + " — " + check.Detail;
-                _doctorRows.Children.Add(SettingsUi.Card(SettingsUi.Row(check.Category + " · " + check.Id, new TextBlock { Text = statusText, VerticalAlignment = VerticalAlignment.Center }, description)));
+                _doctorRows.Children.Add(SettingsUi.Card(SettingsUi.Row(check.Category + " · " + check.Id, badge, description)));
             }
             _summary.Text = $"深度体检完成：通过 {report.OkCount} / 提醒 {report.WarnCount} / 异常 {report.FailCount}";
         }
         catch (OperationCanceledException) { }
         catch { if (!_lifetime.IsCancellationRequested) _summary.Text = "暂时无法执行深度体检，可稍后重试。"; }
         finally { _doctor.IsEnabled = true; }
+    }
+    void CopyDoctorSummary()
+    {
+        if (_lastReport == null) return;
+        var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        pkg.SetText(ToolboxDoctorService.FormatText(_lastReport));
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+        _summary.Text = "已复制脱敏体检摘要到剪贴板。";
     }
     internal static string StateLabel(string state) => state switch
     {

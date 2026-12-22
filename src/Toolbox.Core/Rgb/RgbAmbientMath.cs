@@ -36,7 +36,10 @@ public sealed record RgbConfig(
     double Hi75MinIntervalS,
     double Hi75MinDelta,
     double IdleTimeoutS,
-    double LogIntervalS)
+    double LogIntervalS,
+    bool AutoOff = false,
+    double OffBrightness = 2.0,
+    double OffHoldS = 8.0)
 {
     private static readonly string[] DefaultMatch = ["gigabyte", "b550", "ds3h"];
 
@@ -92,7 +95,10 @@ public sealed record RgbConfig(
             Hi75MinIntervalS: Math.Max(0.02, doc.GetDouble("hi75.min_interval_s", 0.08)),
             Hi75MinDelta: Math.Max(0.0, doc.GetDouble("hi75.min_delta", 8.0)),
             IdleTimeoutS: Math.Max(0.5, doc.GetDouble("behavior.idle_timeout", 3.0)),
-            LogIntervalS: Math.Max(0.5, doc.GetDouble("behavior.log_interval", 5.0)));
+            LogIntervalS: Math.Max(0.5, doc.GetDouble("behavior.log_interval", 5.0)),
+            AutoOff: doc.GetBool("process.auto_off", false),
+            OffBrightness: Math.Clamp(doc.GetDouble("process.off_brightness", 2.0), 0.0, 255.0),
+            OffHoldS: Math.Max(0.0, doc.GetDouble("process.off_hold_s", 8.0)));
     }
 
     private static Dictionary<string, int> ParseInlineZoneSizes(byte[] rawBytes)
@@ -258,6 +264,28 @@ public static class RgbAmbientMath
             (byte)Math.Clamp((int)Math.Round(r, MidpointRounding.ToEven), 0, 255),
             (byte)Math.Clamp((int)Math.Round(g, MidpointRounding.ToEven), 0, 255),
             (byte)Math.Clamp((int)Math.Round(b, MidpointRounding.ToEven), 0, 255));
+    }
+
+    public static bool ShouldAutoOff(
+        bool autoOff,
+        double brightness,
+        double offBrightness,
+        double offHoldS,
+        double nowS,
+        ref double? darkSinceS)
+    {
+        if (!autoOff)
+        {
+            darkSinceS = null;
+            return false;
+        }
+        if (brightness <= offBrightness)
+        {
+            darkSinceS ??= nowS;
+            return (nowS - darkSinceS.Value) >= Math.Max(0.0, offHoldS);
+        }
+        darkSinceS = null;
+        return false;
     }
 
     public static RgbByteColor ScaleBrightness(RgbByteColor color, int brightnessPercent)

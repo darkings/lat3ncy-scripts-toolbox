@@ -1866,6 +1866,32 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.False(File.Exists(marker));
     }
 
+    [Fact]
+    public void RgbAmbientMath_AutoOffHonorsThresholdHoldAndRecovery()
+    {
+        string cfgPath = Path.Combine(_tempRoot, "rgb-auto-off.toml");
+        File.WriteAllText(cfgPath, "[process]\nauto_off = true\noff_brightness = 3.5\noff_hold_s = 5.0\n");
+        var cfg = RgbConfig.LoadFromFile(cfgPath);
+        Assert.True(cfg.AutoOff);
+        Assert.Equal(3.5, cfg.OffBrightness);
+        Assert.Equal(5.0, cfg.OffHoldS);
+
+        double? darkSince = null;
+        // Disabled feature never triggers auto-off.
+        Assert.False(RgbAmbientMath.ShouldAutoOff(false, 0.0, 3.5, 5.0, 10.0, ref darkSince));
+        Assert.Null(darkSince);
+
+        // Dark below hold duration keeps lights on while tracking start time.
+        Assert.False(RgbAmbientMath.ShouldAutoOff(true, 2.0, 3.5, 5.0, 10.0, ref darkSince));
+        Assert.Equal(10.0, darkSince);
+        Assert.False(RgbAmbientMath.ShouldAutoOff(true, 3.5, 3.5, 5.0, 14.9, ref darkSince));
+        Assert.True(RgbAmbientMath.ShouldAutoOff(true, 1.0, 3.5, 5.0, 15.0, ref darkSince));
+
+        // Bright frame resets dark timer immediately.
+        Assert.False(RgbAmbientMath.ShouldAutoOff(true, 10.0, 3.5, 5.0, 16.0, ref darkSince));
+        Assert.Null(darkSince);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

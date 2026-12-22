@@ -280,6 +280,9 @@ public sealed class RgbAmbientService
         RgbByteColor? displayed = null;
         RgbByteColor? lastActive = null;
         double lastChangeT = Environment.TickCount64 / 1000.0;
+        double lastModuleCheckT = 0.0;
+        bool moduleEnabled = true;
+        double? darkSinceS = null;
         double deadlineT = maxSeconds > 0 ? lastChangeT + maxSeconds : double.MaxValue;
 
         try
@@ -290,12 +293,19 @@ public sealed class RgbAmbientService
                 if (t0 >= deadlineT || IsQuitRequested(quitFlag))
                     break;
 
-                if (File.Exists(disabledFlag))
+                if (t0 - lastModuleCheckT >= 1.5)
+                {
+                    moduleEnabled = ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true);
+                    lastModuleCheckT = t0;
+                }
+
+                if (!moduleEnabled || File.Exists(disabledFlag))
                 {
                     openRgb.Off();
                     hi75.Off();
                     hi75.TickKeepalive();
                     displayed = null;
+                    darkSinceS = null;
                     Thread.Sleep(150);
                     continue;
                 }
@@ -303,9 +313,15 @@ public sealed class RgbAmbientService
                 try
                 {
                     var (buf, px) = sampler.Grab();
-                    (ema, var target, _) = RgbAmbientMath.ProcessFrame(
+                    (ema, var target, double br) = RgbAmbientMath.ProcessFrame(
                         buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta);
-                    if (target.HasValue)
+                    if (RgbAmbientMath.ShouldAutoOff(cfg.AutoOff, br, cfg.OffBrightness, cfg.OffHoldS, t0, ref darkSinceS))
+                    {
+                        openRgb.Off();
+                        hi75.Off();
+                        displayed = null;
+                    }
+                    else if (target.HasValue)
                     {
                         var next = displayed.HasValue ? RgbAmbientMath.LerpColor(displayed.Value, target.Value, cfg.LerpAlpha) : target.Value;
                         double delta = RgbAmbientMath.ColorDelta(next, lastActive);

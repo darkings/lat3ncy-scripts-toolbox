@@ -212,4 +212,63 @@ Write-Output 'PASS: fixed reload request and task ownership validation; no task 
         self.assertEqual(1,result.returncode,result.stdout+result.stderr)
         self.assertEqual(before,reload.state_path('result').read_bytes())
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell validation')
+    def test_power_reload_succeeds_via_fresh_heartbeat_config_hash_without_task_restart(self):
+        import hashlib, time
+        settings=self.repo/'tools/settings'; settings.mkdir(parents=True)
+        for name in ('ReloadSupport.ps1','Reload-Settings.ps1'):
+            shutil.copy(Path(__file__).resolve().parents[1]/'settings'/name,settings/name)
+        with (settings/'ReloadSupport.ps1').open('a',encoding='utf-8') as f:
+            f.write('\nfunction Assert-SettingsReloadOwner { param($Request, [string]$Repo) }\n')
+        (self.repo/'tools/ToolboxControls.ps1').write_text('function Test-ToolboxModuleEnabled {return $true}',encoding='ascii')
+        cfg_bytes=(self.repo/'tools/power-policy/config.toml').read_bytes()
+        cfg_hash=hashlib.sha256(cfg_bytes).hexdigest()
+        local_app=self.repo/'localapp'
+        status_dir=local_app/'lat3ncy-toolbox'; status_dir.mkdir(parents=True)
+        from datetime import datetime, timezone
+        status_payload={
+            'version':2,
+            'pid':os.getpid(),
+            'updatedUtc':datetime.now(timezone.utc).isoformat(),
+            'repoRoot':str(self.repo),
+            'configHash':cfg_hash,
+        }
+        (status_dir/'power-policy-status.json').write_text(json.dumps(status_payload),encoding='utf-8')
+        request_id='b'*32
+        reload.write('request',{'version':1,'id':request_id,'actions':'power','owner_pid':123,
+                                'owner_ticks':'123456789012345678','created_unix':int(time.time()),
+                                'power_revision':cfg_hash})
+        env=os.environ.copy(); env['LOCALAPPDATA']=str(local_app)
+        result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',
+            str(settings/'Reload-Settings.ps1'),'-RequestId',request_id],
+            capture_output=True,text=True,env=env,timeout=30)
+        self.assertEqual(0,result.returncode,result.stdout+result.stderr)
+        res=json.loads(reload.state_path('result').read_text(encoding='utf-8-sig'))
+        self.assertEqual('completed',res['status'])
+        self.assertEqual('power',res['completed'])
+        self.assertEqual('',res['failed'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell validation')
+    def test_theme_reload_fails_closed_when_cli_missing(self):
+        import hashlib, time
+        settings=self.repo/'tools/settings'; settings.mkdir(parents=True)
+        for name in ('ReloadSupport.ps1','Reload-Settings.ps1'):
+            shutil.copy(Path(__file__).resolve().parents[1]/'settings'/name,settings/name)
+        with (settings/'ReloadSupport.ps1').open('a',encoding='utf-8') as f:
+            f.write('\nfunction Assert-SettingsReloadOwner { param($Request, [string]$Repo) }\n')
+        (self.repo/'tools/ToolboxControls.ps1').write_text('function Test-ToolboxModuleEnabled {return $true}',encoding='ascii')
+        cfg_hash=hashlib.sha256((self.repo/'tools/theme-scheduler/config.toml').read_bytes()).hexdigest()
+        request_id='c'*32
+        reload.write('request',{'version':1,'id':request_id,'actions':'theme','owner_pid':123,
+                                'owner_ticks':'123456789012345678','created_unix':int(time.time()),
+                                'theme_revision':cfg_hash})
+        result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',
+            str(settings/'Reload-Settings.ps1'),'-RequestId',request_id],
+            capture_output=True,text=True,timeout=30)
+        self.assertEqual(0,result.returncode,result.stdout+result.stderr)
+        res=json.loads(reload.state_path('result').read_text(encoding='utf-8-sig'))
+        self.assertEqual('completed',res['status'])
+        self.assertEqual('theme',res['failed'])
+        self.assertEqual('operation_failed',res['errors']['theme'])
+
 if __name__=='__main__': unittest.main()

@@ -18,14 +18,16 @@ internal sealed class SceneProfileSettingsForm
     readonly Button _restore = new() { Content = "恢复切换前配置", IsEnabled = false };
     readonly Dictionary<string, Button> _sceneButtons = new(StringComparer.Ordinal);
     readonly InfoBar _feedback = new() { IsOpen = false, IsClosable = true };
-    readonly ToggleSwitch _autoSwitchToggle = new() { Header = "前台进程自动切换情景", OnContent = "开", OffContent = "关" };
-    readonly ToggleSwitch _extMonitorToggle = new() { Header = "外接显示器自动切演示模式", OnContent = "开", OffContent = "关" };
-    readonly ToggleSwitch _linkAudioToggle = new() { Header = "游戏模式联动连接耳机", OnContent = "开", OffContent = "关" };
-    readonly ToggleSwitch _linkThemeToggle = new() { Header = "切换情景联动深浅色", OnContent = "开", OffContent = "关" };
+    readonly ToggleSwitch _autoSwitchToggle = SettingsUi.Toggle(false);
+    readonly ToggleSwitch _extMonitorToggle = SettingsUi.Toggle(false);
+    readonly ToggleSwitch _linkAudioToggle = SettingsUi.Toggle(false);
+    readonly ToggleSwitch _linkThemeToggle = SettingsUi.Toggle(false);
+    readonly ComboBox _previewSceneBox = new() { MinWidth = 140 };
+    readonly List<string> _previewSceneIds = new();
     readonly ComboBox _batterySceneBox = new() { Header = "使用电池时自动切换情景", MinWidth = 180 };
     readonly TextBox _gamingProcsBox = new() { Header = "游戏进程名单（逗号分隔，如 cs2, valorant, dota2）", PlaceholderText = "留空不自动触发" };
-    readonly TextBox _customIdBox = new() { PlaceholderText = "自定义 ID (英文/数字)", MinWidth = 140 };
-    readonly TextBox _customLabelBox = new() { PlaceholderText = "显示名称", MinWidth = 120 };
+    readonly TextBox _customIdBox = new() { PlaceholderText = "自定义 ID (英文/数字)", MinWidth = 0 };
+    readonly TextBox _customLabelBox = new() { PlaceholderText = "显示名称", MinWidth = 0 };
     bool _busy;
 
     static readonly (string Id, string Label)[] BatteryChoices =
@@ -49,25 +51,37 @@ internal sealed class SceneProfileSettingsForm
 
         var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actionRow.Children.Add(_restore);
-        var previewBtn = new Button { Content = "预览演示差异" };
-        previewBtn.Click += async (_, _) => await ShowDiffPreviewAsync("presentation");
+        actionRow.Children.Add(_previewSceneBox);
+        var previewBtn = new Button { Content = "预览差异" };
+        previewBtn.Click += async (_, _) =>
+        {
+            string targetId = _previewSceneBox.SelectedIndex >= 0 && _previewSceneBox.SelectedIndex < _previewSceneIds.Count
+                ? _previewSceneIds[_previewSceneBox.SelectedIndex]
+                : "presentation";
+            await ShowDiffPreviewAsync(targetId);
+        };
         actionRow.Children.Add(previewBtn);
         content.Children.Add(actionRow);
 
-        var customRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var customRow = new Grid { ColumnSpacing = 8 };
+        customRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        customRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        customRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         customRow.Children.Add(_customIdBox);
+        Grid.SetColumn(_customLabelBox, 1);
         customRow.Children.Add(_customLabelBox);
         var saveCustomBtn = new Button { Content = "将当前开关存为情景" };
         saveCustomBtn.Click += async (_, _) => await SaveCustomSceneAsync();
+        Grid.SetColumn(saveCustomBtn, 2);
         customRow.Children.Add(saveCustomBtn);
         content.Children.Add(customRow);
 
         var rulesHeader = new TextBlock { Text = "情景自动化与联动（默认关闭）", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) };
-        var togglesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        togglesRow.Children.Add(_autoSwitchToggle);
-        togglesRow.Children.Add(_extMonitorToggle);
-        togglesRow.Children.Add(_linkAudioToggle);
-        togglesRow.Children.Add(_linkThemeToggle);
+        var togglesList = new StackPanel { Spacing = 4 };
+        togglesList.Children.Add(SettingsUi.Card(SettingsUi.Row("前台进程自动切换情景", _autoSwitchToggle)));
+        togglesList.Children.Add(SettingsUi.Card(SettingsUi.Row("外接显示器自动切演示模式", _extMonitorToggle)));
+        togglesList.Children.Add(SettingsUi.Card(SettingsUi.Row("游戏模式联动连接耳机", _linkAudioToggle)));
+        togglesList.Children.Add(SettingsUi.Card(SettingsUi.Row("切换情景联动深浅色", _linkThemeToggle)));
 
         foreach (var (_, lbl) in BatteryChoices)
             _batterySceneBox.Items.Add(lbl);
@@ -75,7 +89,7 @@ internal sealed class SceneProfileSettingsForm
         var saveRulesBtn = new Button { Content = "保存联动规则" };
         saveRulesBtn.Click += (_, _) => SaveRules();
         content.Children.Add(rulesHeader);
-        content.Children.Add(togglesRow);
+        content.Children.Add(togglesList);
         content.Children.Add(_batterySceneBox);
         content.Children.Add(_gamingProcsBox);
         content.Children.Add(saveRulesBtn);
@@ -112,8 +126,13 @@ internal sealed class SceneProfileSettingsForm
         bool canRestore = data.TryGetProperty("can_restore", out var rEl) && rEl.GetBoolean();
         _restore.IsEnabled = !_busy && canRestore;
 
+        string prevSelected = _previewSceneBox.SelectedIndex >= 0 && _previewSceneBox.SelectedIndex < _previewSceneIds.Count
+            ? _previewSceneIds[_previewSceneBox.SelectedIndex]
+            : "presentation";
         _scenesRow.Children.Clear();
         _sceneButtons.Clear();
+        _previewSceneBox.Items.Clear();
+        _previewSceneIds.Clear();
         string activeLabel = "";
         if (data.TryGetProperty("scenes", out var scenesEl) && scenesEl.ValueKind == JsonValueKind.Array)
         {
@@ -123,6 +142,8 @@ internal sealed class SceneProfileSettingsForm
                 string label = item.GetProperty("label").GetString() ?? id;
                 string desc = item.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
                 bool isCustom = item.TryGetProperty("custom", out var cEl) && cEl.GetBoolean();
+                _previewSceneIds.Add(id);
+                _previewSceneBox.Items.Add(label);
 
                 var btn = new Button
                 {
@@ -151,6 +172,8 @@ internal sealed class SceneProfileSettingsForm
                 if (id == active) activeLabel = label;
             }
         }
+        int selPreview = _previewSceneIds.FindIndex(x => string.Equals(x, prevSelected, StringComparison.OrdinalIgnoreCase));
+        _previewSceneBox.SelectedIndex = selPreview >= 0 ? selPreview : (_previewSceneIds.Count > 0 ? 0 : -1);
         _summary.Text = string.IsNullOrEmpty(activeLabel)
             ? "当前为自定义配置。切换情景时始终保留 CapsLock 基础键，并支持一键恢复。"
             : $"当前情景：{activeLabel}（切换前已备份原配置，可随时恢复）";

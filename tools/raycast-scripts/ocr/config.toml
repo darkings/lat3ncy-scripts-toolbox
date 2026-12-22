@@ -6,6 +6,8 @@
 #                       无需 Python，框选后由系统自动识别并复制文本。
 #                       ⚠ 局限性：框选区域过小会提示“此区域太小，无法扫描文本”；
 #                       对中英混排、代码、小字号内容的识别质量一般。
+#   ocr = "winrt"    -> Windows.Media.Ocr 原生引擎（零 Python 依赖，低延迟）
+#   ocr = "auto"     -> 分级流水线（WinRT <100ms 优先，无结果或失败时自动回退 RapidOCR）
 #   ocr = "rapidocr" -> RapidOCR（精度更高，适合复杂排版）
 #                       依赖 onnxruntime：官方 wheel 滞后最新 Python 一个小版本
 #                       （2026-11：Python 3.15 无 wheel，3.14 可用）。
@@ -19,7 +21,7 @@
 # 2026-11-06：scoop 升 Python 3.15 后全局 rapidocr 变砖（cp314 二进制），
 # 曾短暂切回 system；建好 .venv314 后切回 rapidocr。
 
-ocr = "rapidocr"
+ocr = "auto"
 
 # 以下模型配置仅 rapidocr 引擎使用 ============================
 # 切换模型：把下方 model 改为想用的模型名称（对应 [models.*] 段）

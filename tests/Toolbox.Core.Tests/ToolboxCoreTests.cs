@@ -1845,19 +1845,24 @@ public sealed class ToolboxCoreTests : IDisposable
 
         // Fresh marker must not trigger while a build may still be running.
         File.SetLastWriteTimeUtc(marker, DateTime.UtcNow);
-        bool freshResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t));
+        bool freshResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t), () => false);
         Assert.False(freshResult);
         Assert.Empty(started);
         Assert.True(File.Exists(marker));
 
-        // Stale marker must recover RGB-Ambient and clear itself.
+        // Stale marker must recover RGB-Ambient and clear itself when writer is idle.
         File.SetLastWriteTimeUtc(marker, DateTime.UtcNow.AddMinutes(-2));
-        bool staleResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t));
-        if (!Lat3ncyToolbox.Core.Rgb.RgbAmbientService.IsWriterMutexHeld())
-        {
-            Assert.True(staleResult);
-            Assert.Equal(["RGB-Ambient"], started);
-        }
+        bool staleResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t), () => false);
+        Assert.True(staleResult);
+        Assert.Equal(["RGB-Ambient"], started);
+        Assert.False(File.Exists(marker));
+
+        // Active writer clears marker without restarting RGB-Ambient.
+        started.Clear();
+        File.WriteAllText(marker, "{\"taskWasRunning\":true}");
+        bool activeResult = wd.TryRecoverPausedRgb(TimeSpan.FromSeconds(30), t => started.Add(t), () => true);
+        Assert.False(activeResult);
+        Assert.Empty(started);
         Assert.False(File.Exists(marker));
     }
 

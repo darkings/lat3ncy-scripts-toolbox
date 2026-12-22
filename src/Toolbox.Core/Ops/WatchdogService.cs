@@ -270,13 +270,17 @@ public sealed class WatchdogService
         return exitCode;
     }
 
-    public bool TryRecoverPausedRgb(TimeSpan? staleAge = null, Action<string>? startTaskOverride = null)
+    public bool TryRecoverPausedRgb(
+        TimeSpan? staleAge = null,
+        Action<string>? startTaskOverride = null,
+        Func<bool>? isWriterHeldOverride = null)
     {
         string marker = Path.Combine(_repoRoot, ".tmp", "rgb-paused-by-build.flag");
         if (!File.Exists(marker))
             return false;
 
-        if (RgbAmbientService.IsWriterMutexHeld())
+        bool writerHeld = (isWriterHeldOverride ?? RgbAmbientService.IsWriterMutexHeld)();
+        if (writerHeld)
         {
             try { File.Delete(marker); } catch { }
             return false;

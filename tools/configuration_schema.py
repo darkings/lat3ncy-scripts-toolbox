@@ -134,7 +134,7 @@ MODULES = {
         field('keyboard_backlight.wake_on_mouse_click', '鼠标点击唤醒背光', True),
     ]),
     'power': dict(title='电源与唤醒', path='tools/power-policy/config.toml',
-        effect='保存不立即改电源。需重启 PowerPolicy 计划任务（PowerPolicyHost.exe）生效；命令行显式参数仍优先。任务名前缀变更需手动维护安装。', fields=[
+        effect='保存后由后台电源守护自动热生效（未运行时可点左侧「重载」或重启任务）；命令行显式参数仍优先。', fields=[
         field('general.interval_seconds', '检查间隔（秒）', 1, minimum=1, maximum=60),
         field('general.task_name', '任务名前缀', 'PowerPolicy', help='不能为空，不含路径分隔符或 Windows 文件名保留字符。'),
         *[field(f'power.{supply}_{mode}_seconds', f'{label} · {action}（秒，0 永不）', default, minimum=0, maximum=86400)
@@ -147,7 +147,7 @@ MODULES = {
         field('wake.keep', '设备唤醒豁免（分号分隔）', ''),
     ]),
     'rgb': dict(title='氛围灯', path='tools/rgb/config.toml',
-        effect='保存后需重启 Ambient 才生效。此页不启动 OpenRGB、不连接 HID、不改变灯光。', fields=[
+        effect='保存后需重启氛围灯生效。打开此页不会自动连接 OpenRGB 或 HID 设备，点击顶部卡片「检测设备」才按需探测。', fields=[
         field('capture.backend', '抓屏后端', 'bitblt', choices=['bitblt', 'wgc', 'auto', 'mss', 'pil', 'dxcam']),
         field('capture.output_w', '采样宽度', 32, minimum=1, maximum=4096),
         field('capture.output_h', '采样高度', 32, minimum=1, maximum=4096),
@@ -175,7 +175,7 @@ MODULES = {
         field('hi75.enabled', '启用 HI75', True),
         field('hi75.path', 'HI75 HID 路径（auto 自动选择）', 'auto'),
         field('hi75.brightness', 'HI75 亮度（%）', 100, minimum=0, maximum=100),
-        field('hi75.exe', 'HI75 独立程序（留空直接 HID）', 'dist/hi75/hi75.exe', help='仅填写可信的现有程序路径，下次 Ambient 启动会使用它。'),
+        field('hi75.exe', 'HI75 独立程序（已由原生 HID 取代）', 'dist/hi75/hi75.exe', help='当前版本已内置原生 C# HID 驱动，此项仅保留配置兼容。', readonly=True),
         field('hi75.led_count', 'HI75 LED 数量', 120, minimum=1, maximum=2048),
         field('hi75.keepalive_s', 'HI75 保活间隔（秒）', .7, minimum=.05, maximum=60),
         field('hi75.min_interval_s', 'HI75 最短发色间隔（秒）', .08, minimum=.01, maximum=60),

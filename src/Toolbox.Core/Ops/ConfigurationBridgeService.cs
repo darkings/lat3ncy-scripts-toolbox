@@ -51,8 +51,8 @@ public static partial class ConfigurationBridgeService
     private static FieldSpec NumF(string key, string label, double def, double? min = null, double? max = null, string help = "") =>
         new(key, label, def, "number", null, min, max, help);
 
-    private static FieldSpec StrF(string key, string label, string def, string[]? choices = null, string help = "") =>
-        new(key, label, def, "string", choices?.Cast<object>().ToArray(), null, null, help);
+    private static FieldSpec StrF(string key, string label, string def, string[]? choices = null, string help = "", bool isReadonly = false) =>
+        new(key, label, def, "string", choices?.Cast<object>().ToArray(), null, null, help, isReadonly);
 
     private static FieldSpec ListF(string key, string label, string[] def, string help = "") =>
         new(key, label, def, "list", null, null, null, help);
@@ -185,7 +185,7 @@ public static partial class ConfigurationBridgeService
                 BoolF("keyboard_backlight.wake_on_mouse_click", "鼠标点击唤醒背光", true),
             ]),
         ["power"] = new("power", "电源与唤醒", "tools/power-policy/config.toml",
-            "保存不立即改电源。需重启 PowerPolicy 计划任务（PowerPolicyHost.exe）生效；命令行显式参数仍优先。任务名前缀变更需手动维护安装。",
+            "保存后由后台电源守护自动热生效（未运行时可点左侧「重载」或重启任务）；命令行显式参数仍优先。",
             [
                 IntF("general.interval_seconds", "检查间隔（秒）", 1, 1, 60),
                 StrF("general.task_name", "任务名前缀", "PowerPolicy", help: "不能为空，不含路径分隔符或 Windows 文件名保留字符。"),
@@ -201,7 +201,7 @@ public static partial class ConfigurationBridgeService
                 StrF("wake.keep", "设备唤醒豁免（分号分隔）", ""),
             ]),
         ["rgb"] = new("rgb", "氛围灯", "tools/rgb/config.toml",
-            "保存后需重启 Ambient 才生效。此页不启动 OpenRGB、不连接 HID、不改变灯光。",
+            "保存后需重启氛围灯生效。打开此页不会自动连接 OpenRGB 或 HID 设备，点击顶部卡片「检测设备」才按需探测。",
             [
                 StrF("capture.backend", "抓屏后端", "bitblt", ["bitblt", "wgc", "auto", "mss", "pil", "dxcam"]),
                 IntF("capture.output_w", "采样宽度", 32, 1, 4096),
@@ -230,7 +230,7 @@ public static partial class ConfigurationBridgeService
                 BoolF("hi75.enabled", "启用 HI75", true),
                 StrF("hi75.path", "HI75 HID 路径（auto 自动选择）", "auto"),
                 IntF("hi75.brightness", "HI75 亮度（%）", 100, 0, 100),
-                StrF("hi75.exe", "HI75 独立程序（留空直接 HID）", "dist/hi75/hi75.exe", help: "仅填写可信的现有程序路径，下次 Ambient 启动会使用它。"),
+                StrF("hi75.exe", "HI75 独立程序（已由原生 HID 取代）", "dist/hi75/hi75.exe", help: "当前版本已内置原生 C# HID 驱动，此项仅保留配置兼容。", isReadonly: true),
                 IntF("hi75.led_count", "HI75 LED 数量", 120, 1, 2048),
                 NumF("hi75.keepalive_s", "HI75 保活间隔（秒）", 0.7, 0.05, 60),
                 NumF("hi75.min_interval_s", "HI75 最短发色间隔（秒）", 0.08, 0.01, 60),

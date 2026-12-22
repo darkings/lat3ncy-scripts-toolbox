@@ -1797,6 +1797,29 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Throws<FormatException>(() => TomlDocumentStore.Parse(Encoding.UTF8.GetBytes("[invalid fixture")));
     }
 
+    [Fact]
+    public void ConfigurationBridge_RejectsWriteToReadonlyHi75Exe()
+    {
+        string repo = Path.Combine(_tempRoot, "cfg-ro-rgb-repo");
+        string rgbDir = Path.Combine(repo, "tools", "rgb");
+        Directory.CreateDirectory(rgbDir);
+        File.WriteAllText(Path.Combine(rgbDir, "config.toml"), "[hi75]\nexe = \"dist/hi75/hi75.exe\"\n");
+
+        using var snap = JsonDocument.Parse(ConfigurationBridgeService.GetSnapshotJson(repo, "rgb"));
+        string rev = snap.RootElement.GetProperty("revision").GetString()!;
+        var hi75Field = snap.RootElement.GetProperty("fields").EnumerateArray()
+            .Single(f => f.GetProperty("key").GetString() == "hi75.exe");
+        Assert.True(hi75Field.GetProperty("readonly").GetBoolean());
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            ConfigurationBridgeService.ApplyRequestJson(repo, "rgb", new
+            {
+                revision = rev,
+                changes = new Dictionary<string, object> { ["hi75.exe"] = "other.exe" }
+            }));
+        Assert.Equal("invalid_field", ex.Message);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

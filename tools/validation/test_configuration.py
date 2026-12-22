@@ -20,6 +20,7 @@ import toolbox_preferences as prefs
 class ConfigurationTests(unittest.TestCase):
     def test_every_editable_field_saves_and_reads_back_and_readonly_fields_reject_writes(self):
         count = 0
+        readonly_count = 0
         for module, spec in config.MODULES.items():
             for definition in spec['fields']:
                 key, original, kind = definition['key'], definition['default'], definition['type']
@@ -27,6 +28,7 @@ class ConfigurationTests(unittest.TestCase):
                 if definition['readonly']:
                     with self.subTest(module=module, key=key), self.assertRaises(config.ConfigurationError):
                         config.save(module, {key: original}, snap['revision'])
+                    readonly_count += 1
                     continue
                 if definition['choices']:
                     value = next(item for item in definition['choices'] if item != original)
@@ -48,7 +50,8 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertEqual(value, config.entries(config.module_path(module).read_text('utf-8-sig'), module)[0][key])
                     config.save(module, {key: original}, saved['revision'])
                     count += 1
-        self.assertEqual(141, count)
+        self.assertEqual(140, count)
+        self.assertEqual(1, readonly_count)
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

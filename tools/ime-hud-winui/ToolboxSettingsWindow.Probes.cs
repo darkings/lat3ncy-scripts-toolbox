@@ -12,6 +12,8 @@ internal sealed partial class ToolboxSettingsWindow
     {
         if (PreferencesBridge.ProbeTools == null) throw new InvalidOperationException("isolated_probe_required");
         await _moduleLoad;
+        if (_module != "general") throw new InvalidOperationException("native_default_landing_page_wrong");
+        SelectModule("translate"); await _moduleLoad;
         _preferenceForms["translate"].SetProbeValue("target_language", "en");
         _moduleForms["translate"].SetProbeValue("timeout_s", 5);
         _credentials!.SetProbeValues();
@@ -108,6 +110,7 @@ internal sealed partial class ToolboxSettingsWindow
         await Check("preference", "translate", () => preferences.SetProbeValue("target_language", "zh"), () => preferences.SetProbeValue("target_language", "en"), () => preferences.HasChanges);
         await Check("configuration", "translate", () => config.SetProbeValue("timeout_s", 6), () => config.SetProbeValue("timeout_s", 7), () => config.HasChanges);
         SelectModule("general"); await _moduleLoad;
+        await RereadAsync("general");
         var controls = _controlForms["general"]; var tray = (ToggleSwitch)controls.Reveal("tray_visible")!;
         await Check("control", "general", () => tray.IsOn = true, () => tray.IsOn = false, () => controls.HasChanges);
         SelectModule("translate"); await _moduleLoad;

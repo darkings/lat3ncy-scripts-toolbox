@@ -50,7 +50,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
     readonly DispatcherQueueTimer _reloadPoll;
     CredentialsSettingsForm? _credentials;
     string _controlsRevision = "";
-    string _module = "translate";
+    string _module = "general";
     Task _moduleLoad = Task.CompletedTask;
     bool _suppress;
     bool _closed;
@@ -164,7 +164,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
             _reloadCompletion?.TrySetCanceled(_lifetime.Token);
             ToolboxTray.ReleaseWindowIcon(_windowIcon); _windowIcon = IntPtr.Zero; HudLog.Line("settings-closed"); };
         _ = InitializeWindowIconAsync();
-        SelectModule("translate");
+        SelectModule("general");
     }
 
     void AddNavigationItem(string label, string module, Symbol symbol) => _navigation.MenuItems.Add(new NavigationViewItem { Content = label, Tag = module, Icon = new SymbolIcon(symbol) });

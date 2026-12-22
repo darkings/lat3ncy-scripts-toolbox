@@ -27,7 +27,7 @@ internal sealed class ModuleConfigurationForm
         {
             "theme" => "保存后在下一次主题操作中使用。更改自动切换时间后，需重新应用切换计划。",
             "power" => "保存后由后台电源守护自动热生效（未运行时可点左侧「重载」或重启任务）。",
-            "rgb" => "保存后需重新启动氛围灯。保存本身不会连接设备或改变灯光。",
+            "rgb" => "保存后需重新启动氛围灯。打开此页不会自动连接设备或改变灯光。",
             _ => data.GetProperty("effect").GetString()!,
         };
         if (Effect.Length > 0) Root.Children.Add(SettingsUi.Hint(Effect));
@@ -251,7 +251,7 @@ internal sealed class ModuleConfigurationForm
         {
             "screenshot.extra_directory" or "record.extra_directory" => "folder",
             "wallpaper.directory" or "cursor.light_dir" or "cursor.dark_dir" or "caffeine.coffee_dir" => "folder",
-            "wallpaper.light_wallpaper" or "wallpaper.dark_wallpaper" or "theme_settings.light_theme_file" or "theme_settings.dark_theme_file" or "hi75.exe" => "file",
+            "wallpaper.light_wallpaper" or "wallpaper.dark_wallpaper" or "theme_settings.light_theme_file" or "theme_settings.dark_theme_file" => "file",
             _ when key.StartsWith("models.") => "file", _ => null,
         };
 

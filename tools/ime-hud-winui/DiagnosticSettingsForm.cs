@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -10,16 +12,23 @@ internal sealed class DiagnosticSettingsForm
 {
     public Expander Root { get; }
     readonly Button _refresh = new() { Content = "刷新状态", HorizontalAlignment = HorizontalAlignment.Left };
+    readonly Button _doctor = new() { Content = "深度体检", HorizontalAlignment = HorizontalAlignment.Left };
     readonly TextBlock _summary = SettingsUi.Hint("按刷新检查当前仓库的后台进程。不读取正文或密钥，不连接设备。氛围灯仅检查进程，不验证实际灯光。未运行或无法读取会分别标记。");
     readonly StackPanel _rows = new() { Spacing = 4 };
+    readonly StackPanel _doctorRows = new() { Spacing = 4 };
     readonly CancellationToken _lifetime;
     public DiagnosticSettingsForm(CancellationToken lifetime)
     {
         _lifetime = lifetime;
-        var content = new StackPanel { Spacing = 12 }; content.Children.Add(_summary); content.Children.Add(_refresh); content.Children.Add(_rows);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(_refresh);
+        buttons.Children.Add(_doctor);
+        var content = new StackPanel { Spacing = 12 }; content.Children.Add(_summary); content.Children.Add(buttons); content.Children.Add(_rows); content.Children.Add(_doctorRows);
         Root = new Expander { Header = "运行状态与版本", Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(_refresh, "刷新工具箱运行状态");
+        AutomationProperties.SetName(_doctor, "运行工具箱深度体检");
         _refresh.Click += async (_, _) => await RefreshAsync();
+        _doctor.Click += async (_, _) => await RunDoctorAsync();
     }
     async Task RefreshAsync()
     {
@@ -44,6 +53,34 @@ internal sealed class DiagnosticSettingsForm
         catch (OperationCanceledException) { }
         catch { if (!_lifetime.IsCancellationRequested) _summary.Text = "暂时无法读取运行状态，可稍后刷新。设置仍可正常修改。"; }
         finally { _refresh.IsEnabled = true; }
+    }
+    async Task RunDoctorAsync()
+    {
+        if (!_doctor.IsEnabled) return;
+        _doctor.IsEnabled = false; _summary.Text = "正在执行本机深度体检…";
+        try
+        {
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            DoctorReport report = await Task.Run(() => ToolboxDoctorService.Run(repo, probeRpc: false), _lifetime);
+            if (_lifetime.IsCancellationRequested) return;
+            _doctorRows.Children.Clear();
+            foreach (var check in report.Checks)
+            {
+                string statusText = check.Status switch
+                {
+                    "ok" => "通过",
+                    "warn" => "提醒",
+                    "fail" => "异常",
+                    _ => "信息"
+                };
+                string description = string.IsNullOrEmpty(check.Detail) ? check.Summary : check.Summary + " — " + check.Detail;
+                _doctorRows.Children.Add(SettingsUi.Card(SettingsUi.Row(check.Category + " · " + check.Id, new TextBlock { Text = statusText, VerticalAlignment = VerticalAlignment.Center }, description)));
+            }
+            _summary.Text = $"深度体检完成：通过 {report.OkCount} / 提醒 {report.WarnCount} / 异常 {report.FailCount}";
+        }
+        catch (OperationCanceledException) { }
+        catch { if (!_lifetime.IsCancellationRequested) _summary.Text = "暂时无法执行深度体检，可稍后重试。"; }
+        finally { _doctor.IsEnabled = true; }
     }
     internal static string StateLabel(string state) => state switch
     {

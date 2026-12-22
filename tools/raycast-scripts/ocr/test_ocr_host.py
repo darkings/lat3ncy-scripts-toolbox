@@ -114,5 +114,67 @@ if($null -ne (Get-OcrLaunchSpec $ModuleDir)){throw 'global fallback failed'}
             copy_cb.assert_not_called()
             clip_key.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows Run-OcrWorkflow tiered CLI')
+    def test_run_ocr_workflow_uses_tiered_cli_when_config_is_auto_or_winrt(self):
+        import shutil
+        src_ocr = Path(__file__).parent
+        src_tools = src_ocr.parents[1]
+        environment = os.environ.copy()
+        environment['PSMODULEPATH'] = str(Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/Modules')
+        ps_exe = str(Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe')
+
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root) / 'repo'
+            ocr_dir = repo / 'tools' / 'raycast-scripts' / 'ocr'
+            ocr_dir.mkdir(parents=True)
+            shutil.copyfile(src_ocr / 'Run-OcrWorkflow.ps1', ocr_dir / 'Run-OcrWorkflow.ps1')
+            shutil.copyfile(src_ocr / 'OcrHost.ps1', ocr_dir / 'OcrHost.ps1')
+            shutil.copyfile(src_tools / 'ToolboxControls.ps1', repo / 'tools' / 'ToolboxControls.ps1')
+            img = Path(root) / 'fixture.png'
+            img.write_bytes(b'PNG')
+            result = Path(root) / 'result.txt'
+            stub = Path(root) / 'toolbox-cli-stub.cmd'
+            stub.write_text(
+                '@echo off\r\n'
+                'if "%1"=="ocr-winrt" (\r\n'
+                '  echo Hello WinRT\r\n'
+                '  exit /b 0\r\n'
+                ')\r\n'
+                'if "%1"=="ocr-tiered" (\r\n'
+                '  echo {"ok":true,"engine":"winrt","text":"Hello Tiered"}\r\n'
+                '  exit /b 0\r\n'
+                ')\r\n'
+                'exit /b 2\r\n',
+                encoding='ascii')
+
+            for mode, expected_text in [('winrt', 'Hello WinRT'), ('auto', 'Hello Tiered')]:
+                with self.subTest(mode=mode):
+                    (ocr_dir / 'config.toml').write_text(f'ocr = "{mode}"\n', encoding='utf-8')
+                    result.unlink(missing_ok=True)
+                    run = subprocess.run(
+                        [ps_exe, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(ocr_dir / 'Run-OcrWorkflow.ps1'),
+                         '-RequestId', f'req-{mode}', '-ResultFile', str(result), '-BaselineSequence', '1',
+                         '-ImageFile', str(img), '-CliPath', str(stub)],
+                        capture_output=True, timeout=15, env=environment)
+                    self.assertEqual(0, run.returncode, run.stderr.decode('utf-8', 'replace'))
+                    text = result.read_text('utf-8')
+                    self.assertIn('version=1\n', text)
+                    self.assertIn(f'request_id=req-{mode}\n', text)
+                    self.assertIn('status=ok\n', text)
+                    self.assertIn(f'text={expected_text}', text)
+
+            # Empty tiered response maps cleanly to status=empty.
+            empty_stub = Path(root) / 'toolbox-cli-empty.cmd'
+            empty_stub.write_text('@echo off\r\necho {"ok":false,"engine":"winrt","text":""}\r\nexit /b 1\r\n', encoding='ascii')
+            (ocr_dir / 'config.toml').write_text('ocr = "auto"\n', encoding='utf-8')
+            result.unlink(missing_ok=True)
+            run = subprocess.run(
+                [ps_exe, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(ocr_dir / 'Run-OcrWorkflow.ps1'),
+                 '-RequestId', 'req-empty', '-ResultFile', str(result), '-BaselineSequence', '1',
+                 '-ImageFile', str(img), '-CliPath', str(empty_stub)],
+                capture_output=True, timeout=15, env=environment)
+            self.assertEqual(0, run.returncode, run.stderr.decode('utf-8', 'replace'))
+            self.assertIn('status=empty\n', result.read_text('utf-8'))
+
 
 if __name__ == '__main__': unittest.main()

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -28,18 +29,6 @@ public static partial class StatusBridgeService
         ("caret", "光标定位"),
         ("powerPolicy", "电源管理"),
         ("rgb", "氛围灯进程"),
-    ];
-
-    private static readonly string[] PowerPolicyV1Files =
-    [
-        "PowerPolicy.ps1",
-        "PowerPolicy.Core.ps1",
-        "PowerNative.cs",
-        "PowerPolicy.Identity.ps1",
-        "Repair-TaskHost.ps1",
-        "Run-PowerPolicy.vbs",
-        "config.toml",
-        @"..\ToolboxControls.ps1",
     ];
 
     [GeneratedRegex("^[0-9a-f]{40}$")]
@@ -170,7 +159,7 @@ public static partial class StatusBridgeService
         };
     }
 
-    private static int CountLockMismatchesInVenv(string repoRoot, string relDir, string id)
+    internal static int CountLockMismatchesInVenv(string repoRoot, string relDir, string id)
     {
         try
         {
@@ -219,7 +208,7 @@ public static partial class StatusBridgeService
         }
     }
 
-    private static string? FindSitePackages(string repoRoot, string relDir, string id)
+    internal static string? FindSitePackages(string repoRoot, string relDir, string id)
     {
         var candidates = new List<string>();
         string modDir = Path.Combine(repoRoot, relDir);
@@ -319,16 +308,38 @@ public static partial class StatusBridgeService
         return limited ? "query-failed" : "not-running";
     }
 
-    private static string CheckHudState(string repoRoot, int ownerPid, bool limited)
+    internal static string CheckHudState(string repoRoot, int ownerPid, bool limited)
     {
+        string expected = Path.GetFullPath(Path.Combine(repoRoot, "tools", "ime-hud-winui", "out", "ImeHudWinUi.exe"));
         if (ownerPid > 0)
         {
             var (st, img, _) = ProcessIdentity.TryGetIdentity(ownerPid);
-            if (st == ProcessIdentity.QueryResult.Alive && !string.IsNullOrEmpty(img))
+            if (st == ProcessIdentity.QueryResult.Alive && !string.IsNullOrEmpty(img)
+                && string.Equals(Path.GetFullPath(img), expected, StringComparison.OrdinalIgnoreCase))
             {
-                string expected = Path.GetFullPath(Path.Combine(repoRoot, "tools", "ime-hud-winui", "out", "ImeHudWinUi.exe"));
-                if (string.Equals(Path.GetFullPath(img), expected, StringComparison.OrdinalIgnoreCase))
-                    return "running";
+                return "running";
+            }
+        }
+        else
+        {
+            try
+            {
+                foreach (var proc in Process.GetProcessesByName("ImeHudWinUi"))
+                {
+                    using (proc)
+                    {
+                        var (st, img, _) = ProcessIdentity.TryGetIdentity(proc.Id);
+                        if (st == ProcessIdentity.QueryResult.Alive && !string.IsNullOrEmpty(img)
+                            && string.Equals(Path.GetFullPath(img), expected, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return "running";
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fall through to query-failed / not-running
             }
         }
         return limited ? "query-failed" : "not-running";
@@ -415,34 +426,6 @@ public static partial class StatusBridgeService
                             }
                         }
                     }
-
-                    // v1 PowerPolicy.ps1 heartbeat
-                    if (beat.TryGetProperty("identityVersion", out var v1El) && v1El.ValueKind == JsonValueKind.Number && v1El.TryGetInt32(out int v1) && v1 == 1
-                        && beat.TryGetProperty("repoRoot", out var rr1) && rr1.ValueKind == JsonValueKind.String
-                        && string.Equals(RepoLocator.CanonicalizePath(rr1.GetString()!), repoRoot, StringComparison.OrdinalIgnoreCase)
-                        && beat.TryGetProperty("scriptPath", out var sp1) && sp1.ValueKind == JsonValueKind.String
-                        && string.Equals(Path.GetFullPath(sp1.GetString()!), Path.GetFullPath(Path.Combine(repoRoot, "tools", "power-policy", "PowerPolicy.ps1")), StringComparison.OrdinalIgnoreCase)
-                        && beat.TryGetProperty("updatedUtc", out var upd1) && upd1.ValueKind == JsonValueKind.String
-                        && DateTimeOffset.TryParse(upd1.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var updDto1)
-                        && beat.TryGetProperty("pid", out var pid1El) && pid1El.TryGetInt32(out int pid1)
-                        && beat.TryGetProperty("startTicks", out var ticks1El) && ticks1El.ValueKind == JsonValueKind.String
-                        && beat.TryGetProperty("sourceFingerprint", out var fpEl) && fpEl.ValueKind == JsonValueKind.String)
-                    {
-                        double age = (now - updDto1.ToUniversalTime()).TotalSeconds;
-                        if (age is >= -5 and <= 60)
-                        {
-                            var id = ProcessIdentity.TryGetIdentity(pid1);
-                            if (id.Status == ProcessIdentity.QueryResult.Alive
-                                && id.ImagePath != null
-                                && Path.GetFileName(id.ImagePath).ToLowerInvariant() is "powershell.exe" or "pwsh.exe"
-                                && id.CreationFileTimeUtc.ToString(CultureInfo.InvariantCulture) == ticks1El.GetString())
-                            {
-                                string? fp = ComputePowerV1Fingerprint(repoRoot);
-                                if (fp != null)
-                                    return string.Equals(fp, fpEl.GetString(), StringComparison.OrdinalIgnoreCase) ? "running" : "outdated";
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -451,36 +434,6 @@ public static partial class StatusBridgeService
             // Ignore malformed heartbeat
         }
         return limited ? "query-failed" : "not-running";
-    }
-
-    private static string? ComputePowerV1Fingerprint(string repoRoot)
-    {
-        try
-        {
-            string powerDir = Path.Combine(repoRoot, "tools", "power-policy");
-            var lines = new List<string>(PowerPolicyV1Files.Length);
-            foreach (string name in PowerPolicyV1Files)
-            {
-                string p = Path.GetFullPath(Path.Combine(powerDir, name));
-                string digest;
-                if (File.Exists(p))
-                {
-                    byte[] bytes = AtomicFile.ReadBytesBounded(p, 2 * 1024 * 1024);
-                    digest = Convert.ToHexString(SHA256.HashData(bytes));
-                }
-                else
-                {
-                    digest = "missing";
-                }
-                lines.Add($"{name}|{digest}");
-            }
-            byte[] joined = Encoding.UTF8.GetBytes(string.Join("\n", lines));
-            return Convert.ToHexString(SHA256.HashData(joined)).ToLowerInvariant();
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static string CheckRgbState(bool limited)
@@ -510,7 +463,7 @@ public static partial class StatusBridgeService
         }
     }
 
-    private static string ReadGitCommit(string repoRoot)
+    internal static string ReadGitCommit(string repoRoot)
     {
         try
         {

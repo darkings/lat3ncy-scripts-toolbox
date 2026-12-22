@@ -43,11 +43,12 @@ internal static class Program
                 "clipboard-save-image" => await HandleClipboardSaveImageAsync(sub),
                 "translate" => await HandleTranslateAsync(repo, sub),
                 "ai-vision" => await HandleAiVisionAsync(repo, sub),
-                "ocr-winrt" => await HandleOcrWinRtAsync(sub),
+                "ocr-winrt" => await HandleOcrWinRtAsync(repo, sub),
                 "ocr-tiered" => await HandleOcrTieredAsync(repo, sub),
                 "credentials" => HandleCredentials(repo, sub),
                 "scene" => HandleScene(repo, sub),
                 "rdp" => HandleRdp(repo, sub),
+                "doctor" => HandleDoctor(repo, sub),
                 "rpc-ping" => HandleRpcPing(repo),
                 "watchdog" => new WatchdogService(repo).RunWatchdogCycle(),
                 "start" => new WatchdogService(repo).StartAhk() ? 0 : 1,
@@ -168,6 +169,38 @@ internal static class Program
             }
             case "next-wallpaper":
             {
+                bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+                if (!noRpc)
+                {
+                    var (connected, rpcJson) = ToolboxRpcClient.TryCallPayload(
+                        repo,
+                        new { cmd = "theme-next-wallpaper" },
+                        connectTimeoutMs: 150,
+                        readTimeoutMs: 15000);
+                    if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+                    {
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(rpcJson);
+                            bool rpcOk = doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                            string? wp = doc.RootElement.TryGetProperty("wallpaperPath", out var wpEl) && wpEl.ValueKind == JsonValueKind.String ? wpEl.GetString() : null;
+                            bool lockOk = doc.RootElement.TryGetProperty("lockScreenSynced", out var lsEl) && lsEl.ValueKind == JsonValueKind.True;
+                            string? err = doc.RootElement.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() : null;
+                            if (rpcOk)
+                            {
+                                string file = Path.GetFileName(wp ?? "");
+                                if (!lockOk)
+                                    ToastService.Show("壁纸已切换（锁屏同步失败）", $"{file}: {err}");
+                                Console.WriteLine($"OK|{wp}|lock={lockOk}");
+                                return 0;
+                            }
+                            ToastService.Show("切换壁纸失败", err ?? "unknown");
+                            Console.WriteLine($"ERROR|{err}");
+                            return 1;
+                        }
+                        catch { }
+                    }
+                }
                 var r = await engine.NextWallpaperAsync();
                 if (r.Ok)
                 {
@@ -367,11 +400,34 @@ internal static class Program
         return 0;
     }
 
-    private static async Task<int> HandleOcrWinRtAsync(string[] args)
+    private static async Task<int> HandleOcrWinRtAsync(string repo, string[] args)
     {
-        string? file = GetOption(args, "--image") ?? (args.Length > 0 ? args[0] : null);
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        string? file = GetOption(args, "--image") ?? args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal));
         if (string.IsNullOrWhiteSpace(file)) return 2;
         string? lang = GetOption(args, "--lang");
+        if (!noRpc && File.Exists(file))
+        {
+            var (connected, rpcJson) = ToolboxRpcClient.TryCallPayload(
+                repo,
+                new { cmd = "ocr-winrt", image = file, lang },
+                connectTimeoutMs: 150,
+                readTimeoutMs: 15000);
+            if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(rpcJson);
+                    if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True
+                        && doc.RootElement.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                    {
+                        Console.WriteLine(tEl.GetString() ?? "");
+                        return 0;
+                    }
+                }
+                catch { }
+            }
+        }
         string text = await WindowsNativeOcrService.RecognizeImageFileAsync(file, lang);
         Console.WriteLine(text);
         return 0;
@@ -579,16 +635,60 @@ internal static class Program
 
     private static int HandleRdp(string repo, string[] args)
     {
-        string action = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        string action = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal))?.ToLowerInvariant() ?? "list";
         if (action == "list")
         {
+            if (!noRpc)
+            {
+                var (connected, rpcJson) = ToolboxRpcClient.TryCall(repo, "rdp-list", timeoutMs: 150);
+                if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(rpcJson);
+                        if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                        {
+                            Console.WriteLine(JsonSerializer.Serialize(new
+                            {
+                                status = "ok",
+                                default_profile = doc.RootElement.GetProperty("default_profile"),
+                                profiles = doc.RootElement.GetProperty("profiles")
+                            }));
+                            return 0;
+                        }
+                    }
+                    catch { }
+                }
+            }
             var (def, profiles) = RdpProfileService.LoadProfiles(repo);
             Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", default_profile = def, profiles }));
             return 0;
         }
         if (action == "resolve")
         {
-            string? target = args.Length >= 2 && !args[1].StartsWith("--", StringComparison.Ordinal) ? args[1] : null;
+            string? target = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ElementAtOrDefault(1);
+            if (!noRpc)
+            {
+                var (connected, rpcJson) = ToolboxRpcClient.TryCallPayload(
+                    repo,
+                    new { cmd = "rdp-resolve", target },
+                    connectTimeoutMs: 150,
+                    readTimeoutMs: 1500);
+                if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(rpcJson);
+                        if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                        {
+                            Console.WriteLine(rpcJson);
+                            return 0;
+                        }
+                    }
+                    catch { }
+                }
+            }
             var (profile, resolvedPath) = RdpProfileService.ResolveProfile(repo, target);
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -630,6 +730,15 @@ internal static class Program
             return removed ? 0 : 1;
         }
         return 2;
+    }
+
+    private static int HandleDoctor(string repo, string[] args)
+    {
+        bool asJson = args.Contains("--json", StringComparer.OrdinalIgnoreCase);
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        var report = ToolboxDoctorService.Run(repo, probeRpc: !noRpc);
+        Console.WriteLine(asJson ? ToolboxDoctorService.ToJson(report) : ToolboxDoctorService.FormatText(report));
+        return report.FailCount == 0 ? 0 : 1;
     }
 
     private static int HandleRpcPing(string repo)
@@ -699,6 +808,6 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|ocr-tiered|credentials|scene|rdp|rpc-ping|watchdog|start|status|reveal|open> [options]");
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|ocr-tiered|credentials|scene|rdp|doctor|rpc-ping|watchdog|start|status|reveal|open> [options]");
     }
 }

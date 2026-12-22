@@ -1285,6 +1285,77 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Null(ex);
     }
 
+    [Fact]
+    public void ToolboxDoctorService_InspectsSyntheticRepoWithoutLeakingSecrets()
+    {
+        string repo = Path.Combine(_tempRoot, "doctor-repo");
+        string fakePf = Path.Combine(_tempRoot, "doctor-pf");
+        string vaultPath = Path.Combine(_tempRoot, "doctor-vault.dpapi");
+        Directory.CreateDirectory(Path.Combine(repo, "out", "power-policy"));
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "ime-hud-winui", "out"));
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "translate"));
+        File.WriteAllText(Path.Combine(repo, ".python-version"), "3.14\n");
+        File.WriteAllText(Path.Combine(repo, "out", "toolbox-cli.exe"), "stub");
+        File.WriteAllText(Path.Combine(repo, "out", "toolbox-bg.exe"), "stub");
+        File.WriteAllText(Path.Combine(repo, "out", "CursorSizeHost.exe"), "stub");
+        File.WriteAllText(Path.Combine(repo, "out", "power-policy", "PowerPolicyHost.exe"), "stub");
+        File.WriteAllText(Path.Combine(repo, "tools", "ime-hud-winui", "out", "ImeHudWinUi.exe"), "stub");
+        File.WriteAllText(Path.Combine(repo, "tools", "translate", "config.toml"), "engine = \"broken\n");
+        CredentialStore.SetSecret("openai.api_key", "SUPER_SECRET_TOKEN_XYZ", vaultPath);
+
+        var badReport = ToolboxDoctorService.Run(repo, probeRpc: false, programFilesOverride: fakePf, vaultPathOverride: vaultPath);
+        Assert.Equal(1, badReport.Version);
+        Assert.Contains(badReport.Checks, c => c.Id == "binaries" && c.Status == "ok");
+        Assert.Contains(badReport.Checks, c => c.Id == "python-runtimes");
+        Assert.Contains(badReport.Checks, c => c.Id == "power-policy-sync");
+        Assert.Contains(badReport.Checks, c => c.Id == "credentials" && c.Status == "ok");
+        Assert.Contains(badReport.Checks, c => c.Id == "configs" && c.Status == "fail");
+        Assert.DoesNotContain("SUPER_SECRET_TOKEN_XYZ", ToolboxDoctorService.ToJson(badReport));
+        Assert.DoesNotContain("SUPER_SECRET_TOKEN_XYZ", ToolboxDoctorService.FormatText(badReport));
+
+        File.WriteAllText(Path.Combine(repo, "tools", "translate", "config.toml"), "engine = \"google_gtx\"\n");
+        var goodReport = ToolboxDoctorService.Run(repo, probeRpc: false, programFilesOverride: fakePf, vaultPathOverride: vaultPath);
+        Assert.Contains(goodReport.Checks, c => c.Id == "configs" && c.Status == "ok");
+        Assert.Equal(0, goodReport.FailCount);
+    }
+
+    [Fact]
+    public async Task ToolboxRpc_ConcurrentCallsAndNewRoutes()
+    {
+        string repo = Path.Combine(_tempRoot, "rpc-concurrent-repo");
+        string rdpDir = RdpProfileService.GetRdpDirectory(repo);
+        Directory.CreateDirectory(rdpDir);
+        File.WriteAllText(Path.Combine(rdpDir, "devbox.rdp"), "full address:s:10.0.0.2\n");
+        string pipeName = $"Lat3ncyToolbox-RpcTest-{Guid.NewGuid():N}";
+        using var server = new ToolboxRpcServer(repo, pipeName);
+
+        var tasks = new[]
+        {
+            Task.Run(() => ToolboxRpcClient.TryCall(repo, "ping", timeoutMs: 2000, pipeNameOverride: pipeName)),
+            Task.Run(() => ToolboxRpcClient.TryCall(repo, "status", timeoutMs: 2000, pipeNameOverride: pipeName)),
+            Task.Run(() => ToolboxRpcClient.TryCallPayload(repo, new { cmd = "rdp-resolve", target = "devbox" }, connectTimeoutMs: 2000, readTimeoutMs: 2000, pipeNameOverride: pipeName)),
+            Task.Run(() => ToolboxRpcClient.TryCall(repo, "doctor", timeoutMs: 2000, pipeNameOverride: pipeName)),
+        };
+
+        var results = await Task.WhenAll(tasks);
+        Assert.All(results, r =>
+        {
+            Assert.True(r.Connected);
+            Assert.False(string.IsNullOrWhiteSpace(r.ResponseJson));
+        });
+        using (var ping = JsonDocument.Parse(results[0].ResponseJson!))
+            Assert.True(ping.RootElement.GetProperty("ok").GetBoolean());
+        using (var status = JsonDocument.Parse(results[1].ResponseJson!))
+            Assert.True(status.RootElement.GetProperty("ok").GetBoolean());
+        using (var rdp = JsonDocument.Parse(results[2].ResponseJson!))
+        {
+            Assert.True(rdp.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("devbox", rdp.RootElement.GetProperty("name").GetString());
+        }
+        using (var doctor = JsonDocument.Parse(results[3].ResponseJson!))
+            Assert.Equal(1, doctor.RootElement.GetProperty("version").GetInt32());
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

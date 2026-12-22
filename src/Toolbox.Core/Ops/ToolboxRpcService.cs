@@ -5,6 +5,8 @@ using System.Text;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Audio;
 using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ocr;
+using Lat3ncyToolbox.Core.Theme;
 using Lat3ncyToolbox.Core.Translate;
 
 namespace Lat3ncyToolbox.Core.Ops;
@@ -19,6 +21,7 @@ public sealed class ToolboxRpcServer : IDisposable
     private readonly string _repoRoot;
     private readonly string _pipeName;
     private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _concurrency = new(4, 4);
     private readonly Thread _thread;
     private bool _disposed;
 
@@ -51,9 +54,14 @@ public sealed class ToolboxRpcServer : IDisposable
 
         while (!_cts.IsCancellationRequested)
         {
+            NamedPipeServerStream? server = null;
+            bool slotAcquired = false;
             try
             {
-                using var server = NamedPipeServerStreamAcl.Create(
+                _concurrency.Wait(_cts.Token);
+                slotAcquired = true;
+
+                server = NamedPipeServerStreamAcl.Create(
                     _pipeName,
                     PipeDirection.InOut,
                     maxNumberOfServerInstances: 4,
@@ -65,36 +73,68 @@ public sealed class ToolboxRpcServer : IDisposable
 
                 server.WaitForConnectionAsync(_cts.Token).GetAwaiter().GetResult();
 
-                using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-                ioCts.CancelAfter(1500);
-
-                string? requestLine = ReadBoundedLine(server, ioCts.Token);
-                if (string.IsNullOrWhiteSpace(requestLine)) continue;
-
-                // Extend deadline for slow commands (audio A2DP renegotiation / cloud translation).
-                int writeTimeoutMs = 1500;
-                if (requestLine.Contains("\"audio-toggle\"", StringComparison.OrdinalIgnoreCase)
-                    || requestLine.Contains("\"audio-ensure-headset\"", StringComparison.OrdinalIgnoreCase))
-                    writeTimeoutMs = 45000;
-                else if (requestLine.Contains("\"translate\"", StringComparison.OrdinalIgnoreCase))
-                    writeTimeoutMs = 20000;
-
-                using var respCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-                respCts.CancelAfter(writeTimeoutMs);
-
-                string response = DispatchJson(requestLine, respCts.Token);
-                byte[] outBytes = Encoding.UTF8.GetBytes(response + "\n");
-                server.WriteAsync(outBytes, 0, outBytes.Length, respCts.Token).GetAwaiter().GetResult();
-                server.FlushAsync(respCts.Token).GetAwaiter().GetResult();
+                NamedPipeServerStream accepted = server;
+                server = null;
+                slotAcquired = false;
+                _ = Task.Run(() => HandleClient(accepted));
             }
             catch (OperationCanceledException)
             {
+                server?.Dispose();
+                if (slotAcquired) _concurrency.Release();
                 if (_cts.IsCancellationRequested) break;
             }
             catch
             {
+                server?.Dispose();
+                if (slotAcquired) _concurrency.Release();
                 if (!_cts.IsCancellationRequested)
                     Thread.Sleep(50);
+            }
+        }
+    }
+
+    private void HandleClient(NamedPipeServerStream server)
+    {
+        try
+        {
+            using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            ioCts.CancelAfter(1500);
+
+            string? requestLine = ReadBoundedLine(server, ioCts.Token);
+            if (string.IsNullOrWhiteSpace(requestLine)) return;
+
+            // Extend deadline for slow commands (audio A2DP renegotiation / cloud translation / OCR / wallpaper).
+            int writeTimeoutMs = 1500;
+            if (requestLine.Contains("\"audio-toggle\"", StringComparison.OrdinalIgnoreCase)
+                || requestLine.Contains("\"audio-ensure-headset\"", StringComparison.OrdinalIgnoreCase))
+                writeTimeoutMs = 45000;
+            else if (requestLine.Contains("\"translate\"", StringComparison.OrdinalIgnoreCase))
+                writeTimeoutMs = 20000;
+            else if (requestLine.Contains("\"ocr-winrt\"", StringComparison.OrdinalIgnoreCase)
+                || requestLine.Contains("\"theme-next-wallpaper\"", StringComparison.OrdinalIgnoreCase))
+                writeTimeoutMs = 15000;
+            else if (requestLine.Contains("\"doctor\"", StringComparison.OrdinalIgnoreCase))
+                writeTimeoutMs = 5000;
+
+            using var respCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            respCts.CancelAfter(writeTimeoutMs);
+
+            string response = DispatchJson(requestLine, respCts.Token);
+            byte[] outBytes = Encoding.UTF8.GetBytes(response + "\n");
+            server.WriteAsync(outBytes, 0, outBytes.Length, respCts.Token).GetAwaiter().GetResult();
+            server.FlushAsync(respCts.Token).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Ignore disconnected/timed-out clients without tearing down the listener.
+        }
+        finally
+        {
+            server.Dispose();
+            if (!_disposed)
+            {
+                try { _concurrency.Release(); } catch (ObjectDisposedException) { }
             }
         }
     }
@@ -147,6 +187,55 @@ public sealed class ToolboxRpcServer : IDisposable
                     var (def, profiles) = RdpProfileService.LoadProfiles(_repoRoot);
                     return JsonSerializer.Serialize(new { ok = true, default_profile = def, profiles });
                 }
+
+                case "rdp-resolve":
+                {
+                    string? target = doc.RootElement.TryGetProperty("target", out var rtEl) && rtEl.ValueKind == JsonValueKind.String
+                        ? rtEl.GetString()
+                        : arg;
+                    var (profile, resolvedPath) = RdpProfileService.ResolveProfile(_repoRoot, target);
+                    return JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        status = "ok",
+                        name = profile.Name,
+                        rdp_file = profile.RdpFile,
+                        full_path = resolvedPath,
+                        title_match = profile.TitleMatch,
+                        fullscreen = profile.Fullscreen,
+                        clipboard_consent_timeout_ms = profile.ClipboardConsentTimeoutMs,
+                        is_default = profile.IsDefault
+                    });
+                }
+
+                case "ocr-winrt":
+                {
+                    string? image = doc.RootElement.TryGetProperty("image", out var imgEl) && imgEl.ValueKind == JsonValueKind.String
+                        ? imgEl.GetString()
+                        : arg;
+                    if (string.IsNullOrWhiteSpace(image) || !File.Exists(image))
+                        return JsonSerializer.Serialize(new { ok = false, error = "missing_image" });
+                    string? lang = doc.RootElement.TryGetProperty("lang", out var lEl) && lEl.ValueKind == JsonValueKind.String
+                        ? lEl.GetString()
+                        : null;
+                    string text = WindowsNativeOcrService.RecognizeImageFileAsync(image, lang).GetAwaiter().GetResult();
+                    return JsonSerializer.Serialize(new { ok = true, text });
+                }
+
+                case "theme-next-wallpaper":
+                {
+                    var r = new ThemeSchedulerEngine(_repoRoot).NextWallpaperAsync(ct).GetAwaiter().GetResult();
+                    return JsonSerializer.Serialize(new
+                    {
+                        ok = r.Ok,
+                        wallpaperPath = r.WallpaperPath,
+                        lockScreenSynced = r.LockScreenSynced,
+                        error = r.Error
+                    });
+                }
+
+                case "doctor":
+                    return ToolboxDoctorService.ToJson(ToolboxDoctorService.Run(_repoRoot, probeRpc: false));
 
                 case "audio-get":
                 {
@@ -216,6 +305,7 @@ public sealed class ToolboxRpcServer : IDisposable
         _disposed = true;
         _cts.Cancel();
         try { _thread.Join(1000); } catch { }
+        _concurrency.Dispose();
         _cts.Dispose();
     }
 }

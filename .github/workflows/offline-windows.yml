@@ -53,3 +53,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\src\ToolboxCli\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\toolbox-cli.exe rdp list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $doctorRaw = .\src\ToolboxCli\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\toolbox-cli.exe doctor --json --no-rpc
+          $doctor = $doctorRaw | ConvertFrom-Json
+          if ($doctor.version -ne 1 -or $doctor.checks.Count -lt 5) { throw "Unexpected doctor JSON schema" }

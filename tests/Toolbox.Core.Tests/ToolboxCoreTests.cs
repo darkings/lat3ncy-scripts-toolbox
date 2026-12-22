@@ -1,9 +1,13 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Audio;
 using Lat3ncyToolbox.Core.Capture;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.SystemInfra;
 using Lat3ncyToolbox.Core.Theme;
 using Lat3ncyToolbox.Core.Translate;
@@ -1325,6 +1329,262 @@ public sealed class ToolboxCoreTests : IDisposable
         File.WriteAllText(Path.Combine(sherpaBefore.ModelDir, "voices.bin"), "stub");
         File.WriteAllText(Path.Combine(sherpaBefore.ModelDir, "tokens.txt"), "stub");
         Assert.True(ToolboxDoctorService.GetSherpaTtsStatus(repo).ModelsReady);
+    }
+
+    [Fact]
+    public void RgbAmbientMath_MatchesColorProcessingBlackFrameSnapAndConfigParsing()
+    {
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        var cfg = RgbConfig.Load(realRepo);
+        Assert.Contains("b550", cfg.OpenRgbDeviceMatch);
+        Assert.Equal(36, cfg.OpenRgbZoneSizes["d_led1"]);
+        Assert.Equal(36, cfg.OpenRgbZoneSizes["d_led2"]);
+        Assert.Equal(120, cfg.Hi75LedCount);
+
+        // Black frame preserves prior EMA and emits null color.
+        var priorEma = new RgbFloatColor(100, 120, 140);
+        byte[] dark = new byte[100 * 3];
+        var (darkEma, darkRgb, darkBr) = RgbAmbientMath.ProcessFrame(dark, 100, priorEma, 0.18, 22.0);
+        Assert.Null(darkRgb);
+        Assert.Equal(priorEma, darkEma);
+        Assert.Equal(0.0, darkBr);
+
+        // Bright frame snaps when delta >= snap_delta and smooths when delta < snap_delta.
+        byte[] brightRed = new byte[100 * 3];
+        for (int i = 0; i < 100; i++) { brightRed[i * 3] = 200; brightRed[i * 3 + 1] = 80; brightRed[i * 3 + 2] = 60; }
+        var (snapEma, snapRgb, _) = RgbAmbientMath.ProcessFrame(brightRed, 100, priorEma, 0.18, 22.0, saturationBoost: 1.0, snapDelta: 50.0);
+        Assert.NotNull(snapRgb);
+        Assert.Equal(200, snapRgb!.Value.R);
+        Assert.Equal(80, snapRgb.Value.G);
+        Assert.Equal(60, snapRgb.Value.B);
+
+        var (smoothEma, smoothRgb, _) = RgbAmbientMath.ProcessFrame(brightRed, 100, new RgbFloatColor(190, 80, 60), 0.2, 22.0, saturationBoost: 1.0, snapDelta: 80.0);
+        Assert.NotNull(smoothRgb);
+        Assert.Equal(192.0, smoothEma!.Value.R, precision: 6);
+        Assert.NotNull(snapEma);
+    }
+
+    [Fact]
+    public void Hi75HidDriver_BuildsExact520ByteInitAndDirectReports()
+    {
+        byte[] init = Hi75HidDriver.BuildInitReport();
+        Assert.Equal(520, init.Length);
+        Assert.Equal(0x06, init[0]);
+        Assert.Equal(0x84, init[1]);
+        Assert.Equal(0x01, init[4]);
+        Assert.Equal(0x80, init[6]);
+        Assert.Equal(0x00, init[8]);
+
+        byte[] direct = Hi75HidDriver.BuildDirectReport(0x11, 0x22, 0x33, 120);
+        Assert.Equal(520, direct.Length);
+        Assert.Equal(0x06, direct[0]);
+        Assert.Equal(0x08, direct[1]);
+        Assert.Equal(0x01, direct[4]);
+        Assert.Equal(0x7A, direct[6]);
+        Assert.Equal(0x01, direct[7]);
+        Assert.Equal(0x11, direct[8]);
+        Assert.Equal(0x22, direct[9]);
+        Assert.Equal(0x33, direct[10]);
+        Assert.Equal(0x11, direct[8 + 119 * 3]);
+        Assert.Equal(0x22, direct[8 + 119 * 3 + 1]);
+        Assert.Equal(0x33, direct[8 + 119 * 3 + 2]);
+        Assert.Equal(0x00, direct[8 + 120 * 3]);
+    }
+
+    [Fact]
+    public async Task OpenRgbClient_LoopbackTcpHandshakeResizeAndUpdateLeds()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        bool sawDirectMode = false;
+        int resizedZone = -1, resizedCount = -1;
+        var ledPackets = new List<(ushort Count, byte R, byte G, byte B)>();
+
+        static void WriteAscii(BinaryWriter bw, string s)
+        {
+            byte[] b = Encoding.ASCII.GetBytes(s);
+            bw.Write((ushort)(b.Length + 1));
+            bw.Write(b);
+            bw.Write((byte)0);
+        }
+
+        static byte[] BuildDevicePayload(uint zoneLeds)
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms, Encoding.ASCII, leaveOpen: true);
+            bw.Write(0u); // size placeholder
+            bw.Write(0);  // DeviceType.MOTHERBOARD
+            WriteAscii(bw, "Gigabyte B550M DS3H");
+            WriteAscii(bw, "Gigabyte");
+            WriteAscii(bw, "desc");
+            WriteAscii(bw, "1.0");
+            WriteAscii(bw, "serial");
+            WriteAscii(bw, "loc");
+            bw.Write((ushort)2); // 2 modes
+            bw.Write(0);         // active mode 0 (Static)
+            foreach (string mName in new[] { "Static", "Direct" })
+            {
+                WriteAscii(bw, mName);
+                bw.Write(0);  // value
+                bw.Write(0u); // flags
+                bw.Write(0u); bw.Write(0u); // speed min/max
+                bw.Write(0u); bw.Write(0u); // brightness min/max (v3+)
+                bw.Write(0u); bw.Write(0u); // colors min/max
+                bw.Write(0u); // speed
+                bw.Write(0u); // brightness (v3+)
+                bw.Write(0u); // direction
+                bw.Write(1u); // color_mode PER_LED
+                bw.Write((ushort)0); // num_colors
+            }
+            bw.Write((ushort)1); // 1 zone
+            WriteAscii(bw, "D_LED1");
+            bw.Write(1);  // LINEAR
+            bw.Write(0u); // leds_min
+            bw.Write(100u); // leds_max
+            bw.Write(zoneLeds);
+            bw.Write((ushort)0); // matrix_zone_size
+            bw.Write((ushort)0); // segments (v4+)
+            bw.Write((ushort)zoneLeds); // leds
+            for (uint i = 0; i < zoneLeds; i++) { WriteAscii(bw, $"LED {i}"); bw.Write(i); }
+            bw.Write((ushort)zoneLeds); // colors
+            for (uint i = 0; i < zoneLeds; i++) { bw.Write(0u); }
+            bw.Flush();
+            byte[] data = ms.ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(0, 4), (uint)data.Length);
+            return data;
+        }
+
+        static void ReadAll(NetworkStream ns, byte[] buf)
+        {
+            int pos = 0;
+            while (pos < buf.Length)
+            {
+                int n = ns.Read(buf, pos, buf.Length - pos);
+                if (n <= 0) throw new EndOfStreamException();
+                pos += n;
+            }
+        }
+
+        var serverTask = Task.Run(() =>
+        {
+            using var client = listener.AcceptTcpClient();
+            using var ns = client.GetStream();
+            uint currentZoneLeds = 0;
+            byte[] hdr = new byte[16];
+            while (true)
+            {
+                try { ReadAll(ns, hdr); } catch (EndOfStreamException) { break; }
+                uint devId = BinaryPrimitives.ReadUInt32LittleEndian(hdr.AsSpan(4, 4));
+                var pType = (OpenRgbPacketType)BinaryPrimitives.ReadUInt32LittleEndian(hdr.AsSpan(8, 4));
+                uint pSize = BinaryPrimitives.ReadUInt32LittleEndian(hdr.AsSpan(12, 4));
+                byte[] body = pSize == 0 ? [] : new byte[pSize];
+                if (pSize > 0) ReadAll(ns, body);
+
+                switch (pType)
+                {
+                    case OpenRgbPacketType.RequestProtocolVersion:
+                    {
+                        byte[] resp = new byte[4];
+                        BinaryPrimitives.WriteUInt32LittleEndian(resp, 4);
+                        byte[] rh = OpenRgbClient.BuildHeader(0, pType, 4);
+                        ns.Write(rh); ns.Write(resp); ns.Flush();
+                        break;
+                    }
+                    case OpenRgbPacketType.RequestControllerCount:
+                    {
+                        byte[] resp = new byte[4];
+                        BinaryPrimitives.WriteUInt32LittleEndian(resp, 1);
+                        byte[] rh = OpenRgbClient.BuildHeader(0, pType, 4);
+                        ns.Write(rh); ns.Write(resp); ns.Flush();
+                        break;
+                    }
+                    case OpenRgbPacketType.RequestControllerData:
+                    {
+                        byte[] dev = BuildDevicePayload(currentZoneLeds);
+                        byte[] rh = OpenRgbClient.BuildHeader(devId, pType, (uint)dev.Length);
+                        ns.Write(rh); ns.Write(dev); ns.Flush();
+                        break;
+                    }
+                    case OpenRgbPacketType.UpdateMode:
+                    {
+                        string text = Encoding.ASCII.GetString(body);
+                        if (text.Contains("Direct", StringComparison.Ordinal)) sawDirectMode = true;
+                        break;
+                    }
+                    case OpenRgbPacketType.ResizeZone:
+                    {
+                        resizedZone = BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(0, 4));
+                        resizedCount = BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(4, 4));
+                        currentZoneLeds = (uint)resizedCount;
+                        break;
+                    }
+                    case OpenRgbPacketType.UpdateLeds:
+                    {
+                        ushort cnt = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(4, 2));
+                        ledPackets.Add((cnt, body[6], body[7], body[8]));
+                        break;
+                    }
+                }
+            }
+        });
+
+        using (var ctrl = new OpenRgbController(
+            enabled: true,
+            host: "127.0.0.1",
+            port: port,
+            brightness: 100,
+            mode: "Direct",
+            deviceMatch: ["b550"],
+            zoneSizes: new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["d_led1"] = 36 }))
+        {
+            Assert.True(ctrl.Push(new RgbByteColor(100, 150, 200)));
+            Assert.True(ctrl.Off(force: true));
+        }
+
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sawDirectMode);
+        Assert.Equal(0, resizedZone);
+        Assert.Equal(36, resizedCount);
+        Assert.Equal(2, ledPackets.Count);
+        Assert.Equal((36, (byte)100, (byte)150, (byte)200), ledPackets[0]);
+        Assert.Equal((36, (byte)0, (byte)0, (byte)0), ledPackets[1]);
+    }
+
+    [Fact]
+    public void RgbAmbientService_QuitFlagToggleAndBench()
+    {
+        string flagName = RgbAmbientService.ComputeQuitFlagName(@"C:\Repo\tools\rgb");
+        Assert.Matches("^rgb-quit-[0-9a-f]{24}\\.flag$", flagName);
+
+        string stateDir = Path.Combine(_tempRoot, "rgb-state");
+        Directory.CreateDirectory(stateDir);
+        var (enabledAfterFirst, flagPath) = RgbAmbientService.ToggleLights(_tempRoot, stateDir);
+        Assert.False(enabledAfterFirst);
+        Assert.True(File.Exists(flagPath));
+        var (enabledAfterSecond, _) = RgbAmbientService.ToggleLights(_tempRoot, stateDir);
+        Assert.True(enabledAfterSecond);
+        Assert.False(File.Exists(flagPath));
+
+        string quitFile = Path.Combine(stateDir, flagName);
+        long now = 1_700_000_000;
+        File.WriteAllText(quitFile, JsonSerializer.Serialize(new
+        {
+            version = 1,
+            id = "0123456789abcdef0123456789abcdef",
+            expires_utc = now + 10,
+            targets = new[] { new { pid = 4242, start_ticks = "123456789" } }
+        }));
+        Assert.True(RgbAmbientService.IsQuitRequested(quitFile, pidOverride: 4242, startTicksOverride: "123456789", nowUnixOverride: now));
+        Assert.False(RgbAmbientService.IsQuitRequested(quitFile, pidOverride: 9999, startTicksOverride: "123456789", nowUnixOverride: now));
+        Assert.False(RgbAmbientService.IsQuitRequested(quitFile, pidOverride: 4242, startTicksOverride: "123456789", nowUnixOverride: now + 31));
+        File.WriteAllText(quitFile, "{bad json");
+        Assert.False(RgbAmbientService.IsQuitRequested(quitFile, pidOverride: 4242, startTicksOverride: "123456789", nowUnixOverride: now));
+
+        var bench = RgbAmbientService.RunBench(10);
+        Assert.Equal(10, bench.Frames);
+        Assert.True(bench.Fps > 0);
     }
 
     [Fact]

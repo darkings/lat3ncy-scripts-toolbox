@@ -1,0 +1,464 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.SystemInfra;
+
+namespace Lat3ncyToolbox.Core.Rgb;
+
+public sealed record RgbBenchResult(int Frames, double ElapsedMs, double Fps, byte LastR, byte LastG, byte LastB);
+
+/// <summary>
+/// Unified native C# RGB ambient service sharing exact cross-process contracts with `tools/rgb/`:
+/// `Global\Lat3ncyRgbHardwareWriter-v1`, `rgb-disabled.flag`, and `rgb-quit-&lt;scope&gt;.flag`.
+/// </summary>
+public sealed class RgbAmbientService
+{
+    public const string WriterMutexName = @"Global\Lat3ncyRgbHardwareWriter-v1";
+    public const string DisabledFlagName = "rgb-disabled.flag";
+
+    private readonly string _repoRoot;
+    private readonly string _rgbRoot;
+    private readonly string _configPath;
+
+    public RgbAmbientService(string repoRoot)
+    {
+        _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
+        _rgbRoot = Path.Combine(_repoRoot, "tools", "rgb");
+        _configPath = Path.Combine(_rgbRoot, "config.toml");
+    }
+
+    public static string GetLightsDisabledFlagPath(string? stateDirOverride = null) =>
+        Path.Combine(stateDirOverride ?? RepoLocator.GetLocalAppDataRoot(), DisabledFlagName);
+
+    public static string ComputeQuitFlagName(string rgbRoot)
+    {
+        string normalized = Path.GetFullPath(rgbRoot).Replace('/', '\\').TrimEnd('\\').ToLowerInvariant();
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        return $"rgb-quit-{Convert.ToHexString(hash).ToLowerInvariant()[..24]}.flag";
+    }
+
+    public static (bool LightsEnabled, string FlagPath) ToggleLights(string repoRoot, string? stateDirOverride = null)
+    {
+        _ = repoRoot;
+        string flag = GetLightsDisabledFlagPath(stateDirOverride);
+        if (File.Exists(flag))
+        {
+            File.Delete(flag);
+            return (true, flag);
+        }
+        AtomicFile.WriteTextAtomic(flag, DateTimeOffset.UtcNow.ToString("O"));
+        return (false, flag);
+    }
+
+    public static bool IsQuitRequested(
+        string quitFlagPath,
+        int? pidOverride = null,
+        string? startTicksOverride = null,
+        long? nowUnixOverride = null)
+    {
+        try
+        {
+            if (!File.Exists(quitFlagPath)) return false;
+            byte[] raw = AtomicFile.ReadBytesBounded(quitFlagPath, 16384);
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.EnumerateObject().Count() != 4) return false;
+            if (!root.TryGetProperty("version", out var vEl) || vEl.ValueKind != JsonValueKind.Number || vEl.GetInt32() != 1) return false;
+            if (!root.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String) return false;
+            string id = idEl.GetString() ?? "";
+            if (id.Length != 32 || !id.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))) return false;
+            if (!root.TryGetProperty("expires_utc", out var expEl) || expEl.ValueKind != JsonValueKind.Number || !expEl.TryGetInt64(out long exp)) return false;
+            long now = nowUnixOverride ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (exp < now || exp > now + 30) return false;
+            if (!root.TryGetProperty("targets", out var tEl) || tEl.ValueKind != JsonValueKind.Array) return false;
+
+            int myPid = pidOverride ?? Environment.ProcessId;
+            string myTicks = startTicksOverride ?? GetCurrentProcessCreationTicks();
+            if (string.IsNullOrEmpty(myTicks)) return false;
+
+            int count = 0;
+            foreach (var item in tEl.EnumerateArray())
+            {
+                count++;
+                if (count > 64 || item.ValueKind != JsonValueKind.Object || item.EnumerateObject().Count() != 2) return false;
+                if (!item.TryGetProperty("pid", out var pEl) || pEl.ValueKind != JsonValueKind.Number || !pEl.TryGetInt32(out int tPid) || tPid <= 0) return false;
+                if (!item.TryGetProperty("start_ticks", out var stEl) || stEl.ValueKind != JsonValueKind.String) return false;
+                string ticks = stEl.GetString() ?? "";
+                if (ticks.Length == 0 || ticks.Length > 20 || !ticks.All(char.IsAsciiDigit)) return false;
+                if (tPid == myPid && string.Equals(ticks, myTicks, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool IsWriterMutexHeld()
+    {
+        try
+        {
+            if (Mutex.TryOpenExisting(WriterMutexName, out var m))
+            {
+                m.Dispose();
+                return true;
+            }
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public string GetStatusJson()
+    {
+        bool enabled = ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true);
+        bool disabled = File.Exists(GetLightsDisabledFlagPath());
+        bool writerBusy = IsWriterMutexHeld();
+        return JsonSerializer.Serialize(new
+        {
+            ok = true,
+            enabled,
+            lightsDisabled = disabled,
+            writerBusy,
+            configPath = _configPath,
+            rgbRoot = _rgbRoot
+        });
+    }
+
+    public string ListDevicesJson()
+    {
+        var cfg = RgbConfig.Load(_repoRoot);
+        var hidList = new List<object>();
+        try
+        {
+            foreach (var d in Hi75HidDriver.Enumerate())
+            {
+                hidList.Add(new
+                {
+                    path = d.Path,
+                    usagePage = $"0x{d.UsagePage:X4}",
+                    isCol06 = d.Path.Contains("COL06", StringComparison.OrdinalIgnoreCase),
+                    featureReportBytes = d.FeatureReportByteLength
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            hidList.Add(new { error = ex.Message });
+        }
+
+        object openRgb;
+        try
+        {
+            using var cli = new OpenRgbClient();
+            cli.Connect(cfg.OpenRgbHost, cfg.OpenRgbPort, "lat3ncy-probe", connectTimeoutMs: 600);
+            openRgb = new
+            {
+                reachable = true,
+                protocolVersion = cli.ProtocolVersion,
+                devices = cli.Devices.Select(d => new
+                {
+                    id = d.Id,
+                    name = d.Name,
+                    leds = d.LedCount,
+                    matched = cfg.OpenRgbDeviceMatch.Any(n => d.Name.Contains(n, StringComparison.OrdinalIgnoreCase))
+                }).ToArray()
+            };
+        }
+        catch (Exception ex)
+        {
+            openRgb = new { reachable = false, error = ex.GetType().Name };
+        }
+
+        return JsonSerializer.Serialize(new { ok = true, hi75 = hidList, openRgb });
+    }
+
+    public static RgbBenchResult RunBench(int frames = 20)
+    {
+        int count = Math.Clamp(frames, 1, 10000);
+        const int px = 40 * 23;
+        byte[] frame = new byte[px * 3];
+        for (int i = 0; i < px; i++)
+        {
+            int o = i * 3;
+            frame[o] = (byte)((i * 7 + 40) & 0xFF);
+            frame[o + 1] = (byte)((i * 11 + 80) & 0xFF);
+            frame[o + 2] = (byte)((i * 13 + 120) & 0xFF);
+        }
+
+        RgbFloatColor? ema = null;
+        RgbByteColor last = default;
+        var sw = Stopwatch.StartNew();
+        for (int f = 0; f < count; f++)
+        {
+            frame[0] = (byte)((frame[0] + 3) & 0xFF);
+            (ema, var rgb, _) = RgbAmbientMath.ProcessFrame(frame, px, ema, 0.18, 22.0, 1.25, 1.0, 0.12, 80.0);
+            if (rgb.HasValue) last = rgb.Value;
+        }
+        sw.Stop();
+        double ms = Math.Max(0.001, sw.Elapsed.TotalMilliseconds);
+        return new RgbBenchResult(count, Math.Round(ms, 3), Math.Round(count * 1000.0 / ms, 1), last.R, last.G, last.B);
+    }
+
+    public int RunDryRun(double seconds = 3.0)
+    {
+        var cfg = RgbConfig.Load(_repoRoot);
+        using var sampler = new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+        RgbFloatColor? ema = null;
+        var deadline = DateTime.UtcNow.AddSeconds(Math.Clamp(seconds, 0.5, 60.0));
+        int frames = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            var (buf, px) = sampler.Grab();
+            (ema, var rgb, double br) = RgbAmbientMath.ProcessFrame(
+                buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta);
+            frames++;
+            if (rgb.HasValue)
+                Console.WriteLine($"frame={frames} br={br:F1} rgb=({rgb.Value.R},{rgb.Value.G},{rgb.Value.B})");
+            Thread.Sleep(Math.Max(16, 1000 / cfg.FpsActive));
+        }
+        return 0;
+    }
+
+    public int RunLightsOff()
+    {
+        using var writer = TryAcquireWriterMutex();
+        if (writer == null)
+        {
+            Console.Error.WriteLine("ERROR|rgb-writer-busy");
+            return 1;
+        }
+        var cfg = RgbConfig.Load(_repoRoot);
+        using var openRgb = new OpenRgbController(cfg);
+        using var hi75 = new Hi75Controller(cfg);
+        bool okOpen = openRgb.Off(force: true);
+        bool okHi75 = hi75.Off(force: true);
+        Console.WriteLine(JsonSerializer.Serialize(new { ok = okOpen || okHi75, openRgb = okOpen, hi75 = okHi75 }));
+        return 0;
+    }
+
+    public int RunAmbient(double maxSeconds = 0.0, CancellationToken ct = default)
+    {
+        if (!ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true))
+            return 0;
+
+        using var writer = TryAcquireWriterMutex();
+        if (writer == null)
+        {
+            Console.Error.WriteLine("ERROR|rgb-writer-busy");
+            return 1;
+        }
+
+        var cfg = RgbConfig.Load(_repoRoot);
+        string disabledFlag = GetLightsDisabledFlagPath();
+        string quitFlag = Path.Combine(RepoLocator.GetLocalAppDataRoot(), ComputeQuitFlagName(_rgbRoot));
+
+        using var shutdownCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var openRgb = new OpenRgbController(cfg);
+        using var hi75 = new Hi75Controller(cfg);
+        using var sampler = new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+
+        StartShutdownWatcher(shutdownCts);
+
+        RgbFloatColor? ema = null;
+        RgbByteColor? displayed = null;
+        RgbByteColor? lastActive = null;
+        double lastChangeT = Environment.TickCount64 / 1000.0;
+        double deadlineT = maxSeconds > 0 ? lastChangeT + maxSeconds : double.MaxValue;
+
+        try
+        {
+            while (!shutdownCts.Token.IsCancellationRequested)
+            {
+                double t0 = Environment.TickCount64 / 1000.0;
+                if (t0 >= deadlineT || IsQuitRequested(quitFlag))
+                    break;
+
+                if (File.Exists(disabledFlag))
+                {
+                    openRgb.Off();
+                    hi75.Off();
+                    hi75.TickKeepalive();
+                    displayed = null;
+                    Thread.Sleep(150);
+                    continue;
+                }
+
+                try
+                {
+                    var (buf, px) = sampler.Grab();
+                    (ema, var target, _) = RgbAmbientMath.ProcessFrame(
+                        buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta);
+                    if (target.HasValue)
+                    {
+                        var next = displayed.HasValue ? RgbAmbientMath.LerpColor(displayed.Value, target.Value, cfg.LerpAlpha) : target.Value;
+                        double delta = RgbAmbientMath.ColorDelta(next, lastActive);
+                        if (delta >= cfg.Threshold || !lastActive.HasValue)
+                        {
+                            lastActive = next;
+                            lastChangeT = t0;
+                        }
+                        openRgb.Push(next);
+                        hi75.Push(next);
+                        displayed = next;
+                    }
+                    hi75.TickKeepalive();
+                }
+                catch
+                {
+                    // Transient desktop lock / BitBlt error; keepalive and retry cleanly.
+                    hi75.TickKeepalive();
+                }
+
+                int fps = (t0 - lastChangeT) >= cfg.IdleTimeoutS ? cfg.FpsIdle : cfg.FpsActive;
+                double frameBudgetMs = 1000.0 / Math.Max(1, fps);
+                double spentMs = (Environment.TickCount64 / 1000.0 - t0) * 1000.0;
+                int sleepMs = Math.Max(1, (int)(frameBudgetMs - spentMs));
+                Thread.Sleep(sleepMs);
+            }
+        }
+        finally
+        {
+            try { openRgb.Off(force: true); } catch { }
+            try { hi75.Off(force: true); } catch { }
+        }
+        return 0;
+    }
+
+    private static Mutex? TryAcquireWriterMutex()
+    {
+        Mutex? mutex = null;
+        bool owned = false;
+        try
+        {
+            mutex = new Mutex(false, WriterMutexName);
+            try { owned = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { owned = true; }
+            if (owned) return mutex;
+            mutex.Dispose();
+            return null;
+        }
+        catch
+        {
+            mutex?.Dispose();
+            return null;
+        }
+    }
+
+    private static string GetCurrentProcessCreationTicks()
+    {
+        try
+        {
+            var id = ProcessIdentity.TryGetIdentity(Environment.ProcessId);
+            return id.Status == ProcessIdentity.QueryResult.Alive
+                ? id.CreationFileTimeUtc.ToString(CultureInfo.InvariantCulture)
+                : "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static void StartShutdownWatcher(CancellationTokenSource cts)
+    {
+        var thread = new Thread(() =>
+        {
+            const uint wmQueryEndSession = 0x0011;
+            const uint wmEndSession = 0x0016;
+            const uint wsExToolWindow = 0x00000080;
+            WndProcDelegate proc = (hwnd, msg, wParam, lParam) =>
+            {
+                if (msg is wmQueryEndSession or wmEndSession)
+                    cts.Cancel();
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            };
+            string clsName = $"Lat3ncyRgbShutdown-{Environment.ProcessId}";
+            var wc = new WndClassW
+            {
+                LpfnWndProc = Marshal.GetFunctionPointerForDelegate(proc),
+                LpszClassName = clsName
+            };
+            RegisterClassW(ref wc);
+            IntPtr hwnd = CreateWindowExW(wsExToolWindow, clsName, "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (hwnd == IntPtr.Zero) return;
+            while (!cts.IsCancellationRequested && GetMessageW(out Msg msg, hwnd, 0, 0) > 0)
+            {
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+            }
+            DestroyWindow(hwnd);
+            GC.KeepAlive(proc);
+        })
+        {
+            IsBackground = true,
+            Name = "RgbShutdownWatcher"
+        };
+        thread.Start();
+    }
+
+    private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WndClassW
+    {
+        public uint Style;
+        public IntPtr LpfnWndProc;
+        public int CbClsExtra;
+        public int CbWndExtra;
+        public IntPtr HInstance;
+        public IntPtr HIcon;
+        public IntPtr HCursor;
+        public IntPtr HbrBackground;
+        public string? LpszMenuName;
+        public string LpszClassName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Msg
+    {
+        public IntPtr Hwnd;
+        public uint Message;
+        public IntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public int PtX;
+        public int PtY;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern ushort RegisterClassW(ref WndClassW lpWndClass);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessageW(out Msg lpMsg, IntPtr hwnd, uint msgFilterMin, uint msgFilterMax);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TranslateMessage(ref Msg lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref Msg lpMsg);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyWindow(IntPtr hwnd);
+}

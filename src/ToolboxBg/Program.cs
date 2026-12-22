@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.SystemInfra;
 
 namespace Lat3ncyToolbox.Bg;
@@ -19,6 +20,9 @@ internal static class Program
 
         if (args[0].Equals("start", StringComparison.OrdinalIgnoreCase))
             return new WatchdogService(repo).StartAhk() ? 0 : 1;
+
+        if (args[0].Equals("rgb-ambient", StringComparison.OrdinalIgnoreCase))
+            return new RgbAmbientService(repo).RunAmbient();
 
         string cli = Path.Combine(AppContext.BaseDirectory, "toolbox-cli.exe");
         if (!File.Exists(cli)) return 1;

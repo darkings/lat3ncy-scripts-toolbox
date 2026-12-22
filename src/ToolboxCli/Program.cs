@@ -5,6 +5,7 @@ using Lat3ncyToolbox.Core.Capture;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ocr;
 using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.SystemInfra;
 using Lat3ncyToolbox.Core.Theme;
 using Lat3ncyToolbox.Core.Translate;
@@ -48,6 +49,7 @@ internal static class Program
                 "credentials" => HandleCredentials(repo, sub),
                 "scene" => HandleScene(repo, sub),
                 "rdp" => HandleRdp(repo, sub),
+                "rgb" => HandleRgb(repo, sub),
                 "doctor" => HandleDoctor(repo, sub),
                 "rpc-ping" => HandleRpcPing(repo),
                 "watchdog" => new WatchdogService(repo).RunWatchdogCycle(),
@@ -767,6 +769,69 @@ internal static class Program
         return 2;
     }
 
+    private static int HandleRgb(string repo, string[] args)
+    {
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        string action = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal))?.ToLowerInvariant() ?? "status";
+        var svc = new RgbAmbientService(repo);
+        switch (action)
+        {
+            case "status":
+            {
+                if (!noRpc)
+                {
+                    var (connected, rpcJson) = ToolboxRpcClient.TryCall(repo, "rgb-status", timeoutMs: 150);
+                    if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+                    {
+                        Console.WriteLine(rpcJson);
+                        return 0;
+                    }
+                }
+                Console.WriteLine(svc.GetStatusJson());
+                return 0;
+            }
+            case "toggle":
+            {
+                if (!noRpc)
+                {
+                    var (connected, rpcJson) = ToolboxRpcClient.TryCall(repo, "rgb-toggle", timeoutMs: 150);
+                    if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+                    {
+                        Console.WriteLine(rpcJson);
+                        return 0;
+                    }
+                }
+                var (lightsEnabled, flagPath) = RgbAmbientService.ToggleLights(repo);
+                Console.WriteLine(JsonSerializer.Serialize(new { ok = true, lightsEnabled, flagPath }));
+                return 0;
+            }
+            case "devices":
+                Console.WriteLine(svc.ListDevicesJson());
+                return 0;
+            case "bench":
+            {
+                int frames = int.TryParse(GetOption(args, "--frames"), out int f) ? f : 20;
+                var result = RgbAmbientService.RunBench(frames);
+                Console.WriteLine(JsonSerializer.Serialize(result));
+                return 0;
+            }
+            case "dry-run":
+            {
+                double secs = double.TryParse(GetOption(args, "--seconds"), System.Globalization.CultureInfo.InvariantCulture, out double s) ? s : 3.0;
+                return svc.RunDryRun(secs);
+            }
+            case "lights-off":
+                return svc.RunLightsOff();
+            case "ambient":
+            {
+                double secs = double.TryParse(GetOption(args, "--seconds"), System.Globalization.CultureInfo.InvariantCulture, out double s) ? s : 0.0;
+                return svc.RunAmbient(secs);
+            }
+            default:
+                return UnknownCommand("rgb " + action);
+        }
+    }
+
     private static int HandleDoctor(string repo, string[] args)
     {
         bool asJson = args.Contains("--json", StringComparer.OrdinalIgnoreCase);
@@ -843,6 +908,6 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|ocr-tiered|credentials|scene|rdp|doctor|rpc-ping|watchdog|start|status|reveal|open> [options]");
+        Console.WriteLine("toolbox-cli <audio|theme|capture|toast|clipboard-save-image|translate|ai-vision|ocr-winrt|ocr-tiered|credentials|scene|rdp|rgb|doctor|rpc-ping|watchdog|start|status|reveal|open> [options]");
     }
 }

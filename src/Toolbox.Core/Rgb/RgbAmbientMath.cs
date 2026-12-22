@@ -1,0 +1,272 @@
+using System.Text.RegularExpressions;
+using Lat3ncyToolbox.Core.Config;
+
+namespace Lat3ncyToolbox.Core.Rgb;
+
+public readonly record struct RgbByteColor(byte R, byte G, byte B);
+
+public readonly record struct RgbFloatColor(double R, double G, double B);
+
+public sealed record RgbConfig(
+    string CaptureRegion,
+    int SampleStep,
+    int FpsActive,
+    int FpsIdle,
+    double Threshold,
+    double EmaAlpha,
+    double MinBrightness,
+    double MinValidRatio,
+    double SnapDelta,
+    double Gamma,
+    double SaturationBoost,
+    double LerpAlpha,
+    bool OpenRgbEnabled,
+    int OpenRgbBrightness,
+    string OpenRgbMode,
+    string OpenRgbHost,
+    int OpenRgbPort,
+    string[] OpenRgbDeviceMatch,
+    Dictionary<string, int> OpenRgbZoneSizes,
+    bool Hi75Enabled,
+    string Hi75Path,
+    int Hi75Brightness,
+    int Hi75LedCount,
+    double Hi75KeepaliveS,
+    double Hi75MinIntervalS,
+    double Hi75MinDelta,
+    double IdleTimeoutS,
+    double LogIntervalS)
+{
+    private static readonly string[] DefaultMatch = ["gigabyte", "b550", "ds3h"];
+
+    public static RgbConfig Load(string repoRoot)
+    {
+        string path = Path.Combine(repoRoot, "tools", "rgb", "config.toml");
+        return LoadFromFile(path);
+    }
+
+    public static RgbConfig LoadFromFile(string path)
+    {
+        var doc = File.Exists(path) ? TomlDocumentStore.LoadFile(path) : TomlDocumentStore.Parse([]);
+        string[] rawMatch = doc.GetStringArray("openrgb.device_match", DefaultMatch);
+        string[] match = rawMatch
+            .Select(s => s.Trim().ToLowerInvariant())
+            .Where(s => s.Length > 0)
+            .ToArray();
+        if (match.Length == 0) match = DefaultMatch;
+
+        var zoneSizes = ParseInlineZoneSizes(doc.RawBytes);
+        if (zoneSizes.Count == 0 && doc.RawBytes.Length == 0)
+        {
+            zoneSizes["d_led1"] = 36;
+            zoneSizes["d_led2"] = 36;
+        }
+
+        return new RgbConfig(
+            CaptureRegion: doc.GetString("capture.region", "").Trim(),
+            SampleStep: Math.Max(1, doc.GetInt("capture.sample_step", 8)),
+            FpsActive: Math.Clamp(doc.GetInt("capture.fps_active", 12), 1, 60),
+            FpsIdle: Math.Clamp(doc.GetInt("capture.fps_idle", 6), 1, 60),
+            Threshold: Math.Max(0.0, doc.GetDouble("capture.threshold", 6.0)),
+            EmaAlpha: Math.Clamp(doc.GetDouble("process.ema_alpha", 0.18), 0.01, 1.0),
+            MinBrightness: Math.Clamp(doc.GetDouble("process.min_brightness", 22.0), 0.0, 255.0),
+            MinValidRatio: Math.Clamp(doc.GetDouble("process.min_valid_ratio", 0.12), 0.0, 1.0),
+            SnapDelta: Math.Max(0.0, doc.GetDouble("process.snap_delta", 80.0)),
+            Gamma: doc.GetDouble("process.gamma", 1.0),
+            SaturationBoost: Math.Max(0.0, doc.GetDouble("process.saturation_boost", 1.25)),
+            LerpAlpha: Math.Clamp(doc.GetDouble("process.lerp_alpha", 0.50), 0.05, 1.0),
+            OpenRgbEnabled: doc.GetBool("openrgb.enabled", true),
+            OpenRgbBrightness: Math.Clamp(doc.GetInt("openrgb.brightness", 100), 0, 100),
+            OpenRgbMode: doc.GetString("openrgb.mode", "Direct").Trim(),
+            OpenRgbHost: doc.GetString("openrgb.host", "127.0.0.1").Trim(),
+            OpenRgbPort: Math.Clamp(doc.GetInt("openrgb.port", 6742), 1, 65535),
+            OpenRgbDeviceMatch: match,
+            OpenRgbZoneSizes: zoneSizes,
+            Hi75Enabled: doc.GetBool("hi75.enabled", true),
+            Hi75Path: doc.GetString("hi75.path", "auto").Trim(),
+            Hi75Brightness: Math.Clamp(doc.GetInt("hi75.brightness", 100), 0, 100),
+            Hi75LedCount: Math.Clamp(doc.GetInt("hi75.led_count", Hi75HidDriver.DefaultLedCount), 1, 170),
+            Hi75KeepaliveS: Math.Max(0.2, doc.GetDouble("hi75.keepalive_s", 0.70)),
+            Hi75MinIntervalS: Math.Max(0.02, doc.GetDouble("hi75.min_interval_s", 0.08)),
+            Hi75MinDelta: Math.Max(0.0, doc.GetDouble("hi75.min_delta", 8.0)),
+            IdleTimeoutS: Math.Max(0.5, doc.GetDouble("behavior.idle_timeout", 3.0)),
+            LogIntervalS: Math.Max(0.5, doc.GetDouble("behavior.log_interval", 5.0)));
+    }
+
+    private static Dictionary<string, int> ParseInlineZoneSizes(byte[] rawBytes)
+    {
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (rawBytes.Length == 0) return map;
+        string text = System.Text.Encoding.UTF8.GetString(rawBytes);
+        string section = "";
+        foreach (string rawLine in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            string trimmed = rawLine.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
+            if (trimmed.StartsWith('['))
+            {
+                int close = trimmed.IndexOf(']');
+                if (close > 1) section = trimmed[1..close].Trim();
+                continue;
+            }
+            if (!section.Equals("openrgb", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!trimmed.StartsWith("zone_sizes", StringComparison.OrdinalIgnoreCase)) continue;
+            int lb = trimmed.IndexOf('{');
+            int rb = trimmed.LastIndexOf('}');
+            if (lb < 0 || rb <= lb) continue;
+            string body = trimmed[(lb + 1)..rb];
+            foreach (Match m in Regex.Matches(body, @"([A-Za-z0-9_.-]+)\s*=\s*(\d+)"))
+            {
+                if (int.TryParse(m.Groups[2].Value, out int count) && count > 0)
+                    map[m.Groups[1].Value.Trim().ToLowerInvariant()] = count;
+            }
+            break;
+        }
+        return map;
+    }
+}
+
+public static class RgbAmbientMath
+{
+    public static RgbFloatColor ApplyGamma(RgbFloatColor rgb, double gamma)
+    {
+        if (Math.Abs(gamma - 1.0) < 1e-6 || gamma <= 0.0)
+            return rgb;
+        double inv = 1.0 / gamma;
+        return new RgbFloatColor(
+            Math.Clamp(Math.Pow(Math.Clamp(rgb.R / 255.0, 0.0, 1.0), inv) * 255.0, 0.0, 255.0),
+            Math.Clamp(Math.Pow(Math.Clamp(rgb.G / 255.0, 0.0, 1.0), inv) * 255.0, 0.0, 255.0),
+            Math.Clamp(Math.Pow(Math.Clamp(rgb.B / 255.0, 0.0, 1.0), inv) * 255.0, 0.0, 255.0));
+    }
+
+    /// <summary>
+    /// Parity implementation of `tools/rgb/ambient.py:process_frame`.
+    /// </summary>
+    public static (RgbFloatColor? Ema, RgbByteColor? Color, double Brightness) ProcessFrame(
+        ReadOnlySpan<byte> rgb24Pixels,
+        int pixelCount,
+        RgbFloatColor? ema,
+        double alpha,
+        double minBrightness,
+        double saturationBoost = 1.25,
+        double gamma = 1.0,
+        double minValidRatio = 0.12,
+        double snapDelta = 80.0)
+    {
+        if (pixelCount <= 0 || rgb24Pixels.Length < pixelCount * 3)
+            return (ema, null, 0.0);
+
+        double lumaSum = 0.0;
+        for (int i = 0; i < pixelCount; i++)
+        {
+            int o = i * 3;
+            lumaSum += (rgb24Pixels[o] + rgb24Pixels[o + 1] + rgb24Pixels[o + 2]) / 3.0;
+        }
+        double brightness = lumaSum / pixelCount;
+        if (brightness < minBrightness)
+            return (ema, null, brightness);
+
+        int minValid = Math.Max(8, (int)(pixelCount * minValidRatio));
+        int validCount = 0;
+        double sumR = 0.0, sumG = 0.0, sumB = 0.0, weightSum = 0.0;
+
+        for (int i = 0; i < pixelCount; i++)
+        {
+            int o = i * 3;
+            double r = rgb24Pixels[o];
+            double g = rgb24Pixels[o + 1];
+            double b = rgb24Pixels[o + 2];
+            double luma = (r + g + b) / 3.0;
+            if (luma < minBrightness) continue;
+
+            validCount++;
+            double mx = Math.Max(r, Math.Max(g, b));
+            double mn = Math.Min(r, Math.Min(g, b));
+            double sat = (mx - mn) / (mx + 1.0);
+            double w = 0.45 + Math.Pow(sat, 1.35);
+            sumR += r * w;
+            sumG += g * w;
+            sumB += b * w;
+            weightSum += w;
+        }
+
+        if (validCount < minValid || weightSum <= 0.0)
+            return (ema, null, brightness);
+
+        var mean = new RgbFloatColor(sumR / weightSum, sumG / weightSum, sumB / weightSum);
+        mean = ApplyGamma(mean, gamma);
+        if ((mean.R + mean.G + mean.B) / 3.0 < minBrightness)
+            return (ema, null, brightness);
+
+        if (Math.Abs(saturationBoost - 1.0) > 1e-6)
+        {
+            double rec709 = mean.R * 0.2126 + mean.G * 0.7152 + mean.B * 0.0722;
+            mean = new RgbFloatColor(
+                Math.Clamp(rec709 + (mean.R - rec709) * saturationBoost, 0.0, 255.0),
+                Math.Clamp(rec709 + (mean.G - rec709) * saturationBoost, 0.0, 255.0),
+                Math.Clamp(rec709 + (mean.B - rec709) * saturationBoost, 0.0, 255.0));
+        }
+
+        RgbFloatColor nextEma;
+        if (!ema.HasValue || ColorDelta(mean, ema.Value) >= snapDelta)
+        {
+            nextEma = mean;
+        }
+        else
+        {
+            double keep = 1.0 - alpha;
+            nextEma = new RgbFloatColor(
+                ema.Value.R * keep + mean.R * alpha,
+                ema.Value.G * keep + mean.G * alpha,
+                ema.Value.B * keep + mean.B * alpha);
+        }
+
+        var result = new RgbByteColor(
+            (byte)Math.Clamp((int)Math.Round(nextEma.R, MidpointRounding.ToEven), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(nextEma.G, MidpointRounding.ToEven), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(nextEma.B, MidpointRounding.ToEven), 0, 255));
+        return (nextEma, result, brightness);
+    }
+
+    public static double ColorDelta(RgbByteColor? a, RgbByteColor? b)
+    {
+        if (!a.HasValue || !b.HasValue) return 999.0;
+        double dr = a.Value.R - b.Value.R;
+        double dg = a.Value.G - b.Value.G;
+        double db = a.Value.B - b.Value.B;
+        return Math.Sqrt(dr * dr + dg * dg + db * db);
+    }
+
+    public static double ColorDelta(RgbFloatColor a, RgbFloatColor b)
+    {
+        double dr = a.R - b.R;
+        double dg = a.G - b.G;
+        double db = a.B - b.B;
+        return Math.Sqrt(dr * dr + dg * dg + db * db);
+    }
+
+    public static RgbByteColor LerpColor(RgbByteColor current, RgbByteColor target, double alpha)
+    {
+        if (alpha >= 1.0) return target;
+        if (alpha <= 0.0) return current;
+        double r = current.R + (target.R - current.R) * alpha;
+        double g = current.G + (target.G - current.G) * alpha;
+        double b = current.B + (target.B - current.B) * alpha;
+        return new RgbByteColor(
+            (byte)Math.Clamp((int)Math.Round(r, MidpointRounding.ToEven), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(g, MidpointRounding.ToEven), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(b, MidpointRounding.ToEven), 0, 255));
+    }
+
+    public static RgbByteColor ScaleBrightness(RgbByteColor color, int brightnessPercent)
+    {
+        int clamped = Math.Clamp(brightnessPercent, 0, 100);
+        if (clamped >= 100) return color;
+        if (clamped <= 0) return new RgbByteColor(0, 0, 0);
+        double scale = clamped / 100.0;
+        return new RgbByteColor(
+            (byte)Math.Clamp((int)Math.Round(color.R * scale, MidpointRounding.ToEven), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(color.G * scale, MidpointRounding.ToEven), 0, 255),
+            (byte)Math.Clamp((int)Math.Round(color.B * scale, MidpointRounding.ToEven), 0, 255));
+    }
+}

@@ -6,6 +6,7 @@ using System.Text.Json;
 using Lat3ncyToolbox.Core.Audio;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ocr;
+using Lat3ncyToolbox.Core.Rgb;
 using Lat3ncyToolbox.Core.Theme;
 using Lat3ncyToolbox.Core.Translate;
 
@@ -236,6 +237,15 @@ public sealed class ToolboxRpcServer : IDisposable
 
                 case "doctor":
                     return ToolboxDoctorService.ToJson(ToolboxDoctorService.Run(_repoRoot, probeRpc: false));
+
+                case "rgb-status":
+                    return new RgbAmbientService(_repoRoot).GetStatusJson();
+
+                case "rgb-toggle":
+                {
+                    var (lightsEnabled, flagPath) = RgbAmbientService.ToggleLights(_repoRoot);
+                    return JsonSerializer.Serialize(new { ok = true, lightsEnabled, flagPath });
+                }
 
                 case "audio-get":
                 {

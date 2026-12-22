@@ -22,14 +22,24 @@
 
 | 顺序 | 方向 | 计划内容 | 完成标准 |
 | --- | --- | --- | --- |
-| 1 | 旧脚本彻底退场 | 在真机验证后逐步清理剩余旧 `.ps1`/`.vbs` | 全量离线与本地套件通过，无遗留孤儿任务或 VBS |
-| 2 | 凭证与新引擎启用 | 按需更新锁文件启用 `sherpa-onnx`、`rapidocr` v2/v3、`windows-capture` | 新后端在真实环境验收 |
-| 3 | 设备与恢复验证 | 睡眠恢复、多屏 DPI、耳机切换、RGB 断连与重连 | 在实际设备和可观察环境中记录结果 |
+| 1 | 旧脚本彻底退场 | 已清理 13 个遗留 `.vbs` / PowerPolicy v1 脚本（保留 `PowerPolicy.Identity.ps1` 供启动/回滚测试复用），恢复断言已迁入 xUnit | 已完成（全量离线与 xUnit 通过） |
+| 2 | 凭证与新引擎启用 | 已补分级 OCR（`ocr-tiered` + `auto` 引擎选项）、翻译面板 TTS 语速菜单与可选 `tools/tts/requirements-sherpa.in`；PyPI 探测（2026-12-22）：系统 Python `3.15.2`、OCR venv `3.14.10`，PyPI 最新 `sherpa-onnx 2.0.4` / `rapidocr 3.10.1` / `windows-capture 2.0.1`（按需独立 venv 启用，不破坏现有 `.venv314` 与锁文件） | 已完成适配与兼容探测；可选模型按需安装验收 |
+| 3 | 设备与恢复验证 | 睡眠恢复、多屏 DPI、耳机切换、RGB 断连与重连 | 待在真实物理硬件上逐项记录结果 |
+
+## 已完成扩展（2026-12-22）
+
+- **RPC 零冷启动快路径**：`ToolboxRpcServer` 扩展 `translate` 路由与慢请求超时，`toolbox-cli`（`status` / `scene` / `audio` / `translate`）优先走 Named Pipe RPC 并自动回退。
+- **翻译全量切原生 C# 单轨**：`TranslationEngine.TranslateWithProgressAsync` 支持无损长文断点续传、进度协议与真实 `fallback_reason`，AHK 划词翻译已切至 `toolbox-cli translate`。
+- **WinUI 设置彻底去 Python 化**：新增纯 C# `ConfigTransferService`（兼容 v1 包格式，支持可选 AES-256-GCM 加密打包 DPAPI 密钥）与 `StatusBridgeService.GetFullDiagnosticsJson`（纯 C# 扫描 `.dist-info/METADATA`）。
+- **Raycast RDP 复用原生解析**：`connect-rdp.ps1` 已切换至 `toolbox-cli rdp resolve`，移除手写正则 TOML 解析器。
+- **AI 与视觉增强**：新增内置词典预设、可选术语表（`glossary.toml`）、WinUI `[ai_prompts]` 可视化编辑卡片，以及截图「AI 解读」多模态流式入口（`ai-vision`）。
+- **情景引擎 2.0 与历史导出**：新增外接显示器/电池硬件触发、自定义情景 CRUD 与差异预览；翻译历史支持关键词搜索、收藏防淘汰、批量导出 Markdown / Anki CSV（UTF-8 BOM + RFC 4180）。
+- **自签证书零 UAC 更新器**：新增 `scripts/Register-PowerPolicyUpdater.ps1`，配置后 `Build-Toolbox.ps1` 可对 `PowerPolicyHost.exe` 签名并触发系统维护任务完成免 UAC 同步。
 
 ## 候选功能
 
-- **文本结果面板**：原文／译文对照、导出，以及可选的本地历史记录。
-- **远程桌面配置**：本机连接档案、分辨率和重定向选项；凭据独立保存。
+- **文本结果面板**：已实现原文／译文对照、历史检索/收藏与 Markdown / Anki CSV 导出。
+- **远程桌面配置**：已实现本机档案管理、`toolbox-cli rdp` 与 WinUI 设置卡片；凭据独立保存。
 
 OCR、翻译和朗读的基础使用已由用户确认。后续专项测试覆盖取消、失败、连续调用、设备和显示环境，结果见[功能检查记录](../tools/settings/FUNCTION-REVIEW.md)。
 

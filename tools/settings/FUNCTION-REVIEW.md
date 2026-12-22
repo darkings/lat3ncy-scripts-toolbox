@@ -36,4 +36,10 @@ Caffeine 图标缺失已复现为共享 AHK JSON 读取器未处理字段间 CR/
 
 ## 后续工作
 
-统一计划见[更新计划](../../docs/ROADMAP.md)，避免多份待办出现不同状态。优先补齐复合发布的手动恢复、Raycast 专属参数与配置备份迁移；设备和显示场景单独验收。
+统一计划见[更新计划](../../docs/ROADMAP.md)，避免多份待办出现不同状态。
+
+## 2026-12-22 自动化与上线验证记录
+
+- **构建与测试**：`Toolbox.sln` Release 构建 **0 警告 0 错误**；`Toolbox.Core.Tests`（xUnit）**48/48 通过**；`ahk/tests/run-offline-tests.ps1` PowerShell AST/BOM（70 文件）及 6 套脚本测试全绿，`test_configuration.py` **16/16 通过**、`test_raycast_settings.py` **10/10 通过**。
+- **生产部署与在线验证**：`Build-Toolbox.ps1 -DeployWinUi` 完成发布并重启常驻（`ImeHudWinUi` build stamp `661786cecf394c0fee9619c905376460354fb0f4d7b2376aeba8fbf12baca47a`），`PowerPolicyHost` 已同步至 `%ProgramFiles%\Lat3ncyToolbox\PowerPolicy\` 且无 `Toolbox.Core.dll` 残留；`CursorSizeHost --self-test`、`PowerPolicyHost --self-test`、`toolbox-cli status` 与 `rpc-ping` 均通过。
+- **仍需真机硬件人工验收项**：合盖/睡眠唤醒恢复、蓝牙耳机物理断连与重连、RGB 灯带物理插拔重连、外接显示器物理热插拔（及多屏异构 DPI 视觉确认）、在线云端翻译/视觉解读/OCR 实网调用。

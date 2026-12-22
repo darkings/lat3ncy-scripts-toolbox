@@ -4,6 +4,9 @@
 只使用标准库：判定中英方向、读缓存、请求翻译、把结果写到 --output-file。
 AHK 负责选区和光标气泡；本进程平时不驻留。
 默认走腾讯云机器翻译 TMT，失败再回退 Google / MyMemory。
+
+注：生产划词与截图翻译主轨已切换至原生 C# `toolbox-cli translate`（见 src/Toolbox.Core/Translate/）；
+本脚本保留作未构建 CLI 时的回退入口与 Python 离线回归参考实现。
 """
 
 from __future__ import annotations

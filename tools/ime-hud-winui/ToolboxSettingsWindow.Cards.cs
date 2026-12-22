@@ -540,4 +540,47 @@ internal sealed partial class ToolboxSettingsWindow
             Margin = new Thickness(0, 8, 0, 0)
         };
     }
+
+    StackPanel CreateTtsSherpaStatusCard()
+    {
+        var statusText = SettingsUi.Hint("正在检测离线神经语音状态…");
+        var pathHint = SettingsUi.Hint("模型目录：tools\\tts\\models\\sherpa（运行 python tools\\tts\\manage-sherpa-models.py --check 查看缺失项）");
+        var refreshBtn = new Button { Content = "刷新状态" };
+        var openBtn = new Button { Content = "打开模型目录" };
+
+        void UpdateStatus()
+        {
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            var (pkg, models, modelDir) = ToolboxDoctorService.GetSherpaTtsStatus(repo);
+            statusText.Text = $"运行库：{(pkg ? "已安装" : "未安装")} · 模型文件：{(models ? "已就绪" : "待放置")}";
+            pathHint.Text = $"模型目录：{modelDir}（可运行 python tools\\tts\\manage-sherpa-models.py --check 检查或 --install-archive 安装）";
+        }
+
+        refreshBtn.Click += (_, _) => UpdateStatus();
+        openBtn.Click += (_, _) =>
+        {
+            string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
+            string modelDir = Path.Combine(repo, "tools", "tts", "models", "sherpa");
+            try
+            {
+                Directory.CreateDirectory(modelDir);
+                ShellExplorerService.OpenWithShell(modelDir);
+            }
+            catch (Exception ex)
+            {
+                statusText.Text = "无法打开模型目录：" + ex.Message;
+            }
+        };
+
+        UpdateStatus();
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        btnRow.Children.Add(refreshBtn);
+        btnRow.Children.Add(openBtn);
+        var inner = new StackPanel { Spacing = 8 };
+        inner.Children.Add(new TextBlock { Text = "离线神经语音（Sherpa-ONNX）", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        inner.Children.Add(statusText);
+        inner.Children.Add(pathHint);
+        inner.Children.Add(btnRow);
+        return new StackPanel { Padding = new Thickness(24, 0, 24, 8), Children = { SettingsUi.Card(inner) } };
+    }
 }

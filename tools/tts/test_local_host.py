@@ -139,6 +139,64 @@ class LocalSynthesisTests(unittest.TestCase):
         self.assertAlmostEqual(0.5, tts.parse_sherpa_speed('-90%'))
         self.assertAlmostEqual(1.0, tts.parse_sherpa_speed('invalid'))
 
+    def test_manage_sherpa_models_check_install_sha256_and_traversal_guard(self):
+        import hashlib
+        import io
+        import tarfile
+
+        mgr_spec = importlib.util.spec_from_file_location('manage_sherpa_models_fixture', Path(__file__).with_name('manage-sherpa-models.py'))
+        mgr = importlib.util.module_from_spec(mgr_spec)
+        mgr_spec.loader.exec_module(mgr)
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            target = base / 'models' / 'sherpa'
+            self.assertFalse(mgr.check_models(target)['ready'])
+            self.assertFalse(tts.sherpa_model_status(str(target))['ready'])
+
+            good_tar = base / 'kokoro.tar.bz2'
+            with tarfile.open(good_tar, 'w:bz2') as tf:
+                for name, data in (
+                    ('kokoro-test/model.int8.onnx', b'onnx-bytes'),
+                    ('kokoro-test/voices.bin', b'voices-bytes'),
+                    ('kokoro-test/tokens.txt', b'a 0\n'),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+
+            good_sha = hashlib.sha256(good_tar.read_bytes()).hexdigest()
+            installed = mgr.install_from_archive(good_tar, target, sha256=good_sha)
+            self.assertTrue(installed['ready'])
+            self.assertEqual('ready', installed['status'])
+            self.assertTrue(tts.sherpa_model_status(str(target))['ready'])
+
+            # Bad SHA-256 refuses install and leaves existing files intact.
+            marker = (target / 'tokens.txt').read_bytes()
+            with self.assertRaisesRegex(ValueError, 'sha256_mismatch'):
+                mgr.install_from_archive(good_tar, target, sha256='0' * 64)
+            self.assertEqual(marker, (target / 'tokens.txt').read_bytes())
+
+            # Traversal member is rejected.
+            bad_tar = base / 'evil.tar'
+            with tarfile.open(bad_tar, 'w') as tf:
+                info = tarfile.TarInfo('../escape.txt')
+                data = b'nope'
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            with self.assertRaisesRegex(ValueError, 'unsafe_archive_path'):
+                mgr.install_from_archive(bad_tar, base / 'evil-target')
+            self.assertFalse((base / 'escape.txt').exists())
+
+            # Symlink member is rejected.
+            sym_tar = base / 'sym.tar'
+            with tarfile.open(sym_tar, 'w') as tf:
+                info = tarfile.TarInfo('kokoro-test/link.txt')
+                info.type = tarfile.SYMTYPE
+                info.linkname = '/etc/passwd'
+                tf.addfile(info)
+            with self.assertRaisesRegex(ValueError, 'unsafe_archive_member'):
+                mgr.install_from_archive(sym_tar, base / 'sym-target')
+
 
 if __name__ == '__main__':
     unittest.main()

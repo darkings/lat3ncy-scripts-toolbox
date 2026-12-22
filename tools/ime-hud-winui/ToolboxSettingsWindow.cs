@@ -330,6 +330,7 @@ internal sealed partial class ToolboxSettingsWindow : Window
                     }
                     if (page == "theme") panel.Children.Add(CreateThemeQuickActions());
                     if (page == "translate") { panel.Children.Add(CreateTranslationHistoryCard()); panel.Children.Add(CreateAiPromptsCard()); }
+                    if (page == "tts") panel.Children.Add(CreateTtsSherpaStatusCard());
                     var advanced = new ModuleConfigurationForm(await cfgTask, AppWindow,
                         page is "translate" or "tts" ? "高级设置" : null);
                     advanced.Edited += () => Edited(page); _moduleForms[page] = advanced; panel.Children.Add(advanced.Root); _pages[page] = panel;

@@ -6,18 +6,18 @@ from pathlib import Path
 import re
 import zipfile
 
-ENGINES = {"tencent", "aliyun", "google_gtx", "mymemory", "identity", "mixed", "unknown"}
+ENGINES = {"tencent", "aliyun", "google_gtx", "mymemory", "openai", "ollama", "llm", "identity", "mixed", "unknown"}
 STATUSES = {"ok", "attention", "missing", "invalid", "default", "query-failed", "not-applicable", "running",
             "not-running", "ambiguous", "unresponsive", "available", "unreadable", "unsupported",
             "outdated", "disabled"}
 METRIC = re.compile(r'^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] metric id=\d{1,10} '
                     r'status=(ok|partial|failed|cancelled|timeout) elapsed_ms=(\d{1,7}) '
-                    r'engine=(tencent|aliyun|google_gtx|mymemory|identity|mixed|unknown) cached=([01]) '
+                    r'engine=(tencent|aliyun|google_gtx|mymemory|openai|ollama|llm|identity|mixed|unknown) cached=([01]) '
                     r'fallback=(none|credentials|auth|timeout|network|too_long) '
                     r'total=(\d{1,3}) completed=(\d{1,3}) failed=(\d{1,3}) resumed=(\d{1,3})$')
 ROUTE_KINDS = {'none', 'credentials', 'cooldown', 'auth', 'timeout', 'tls', 'http', 'network', 'response', 'too_long', 'internal'}
 ROUTE = re.compile(r'^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] engine-route id=(\d{1,10}) '
-                   r'engine=(tencent|aliyun|google_gtx|mymemory) calls=(\d{1,3}) failed=(\d{1,3}) '
+                   r'engine=(tencent|aliyun|google_gtx|mymemory|openai|ollama|llm) calls=(\d{1,3}) failed=(\d{1,3}) '
                    r'cached=(\d{1,3}) skipped=(\d{1,3}) elapsed_ms=(\d{1,7}) '
                    r'kind=(none|credentials|cooldown|auth|timeout|tls|http|network|response|too_long|internal)$')
 
@@ -128,7 +128,7 @@ def redact_report(report: dict) -> dict:
         config = _mapping(_mapping(report.get('configs')).get(name))
         safe = result['configs'][name] = {}
         _enum(safe, config, 'status', STATUSES)
-        _enum(safe, config, 'engine', ENGINES | {'auto', 'edge', 'winrt', 'system', 'rapidocr'})
+        _enum(safe, config, 'engine', ENGINES | {'auto', 'edge', 'winrt', 'sherpa', 'system', 'rapidocr'})
         for key in ('source_language', 'target_language'):
             _enum(safe, config, key, {'auto', 'zh', 'en'})
         for key in ('fallback_without_credentials', 'fallback_on_auth_error', 'long_text_enabled', 'preferencesApplied'):
@@ -161,7 +161,7 @@ def redact_report(report: dict) -> dict:
         if name == 'translate':
             for key in ('lastEngineRoutes', 'lastEngineFailures'):
                 if isinstance(log.get(key), dict):
-                    safe[key] = {engine: item for engine in ('tencent', 'aliyun', 'google_gtx', 'mymemory')
+                    safe[key] = {engine: item for engine in ('tencent', 'aliyun', 'google_gtx', 'mymemory', 'openai', 'ollama', 'llm')
                                  if (item := _route(log[key].get(engine)))}
             # Re-validate numbers and fixed keys, even though collect already
             # constructs statistics from strict anchored records.

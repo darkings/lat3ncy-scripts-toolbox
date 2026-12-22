@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -191,6 +192,10 @@ public static class ToolboxDoctorService
         string stampFile = Path.Combine(powerOut, ".source-stamp");
         bool hasStamp = File.Exists(stampFile);
         string certDetail = HasValidPowerPolicyCert() ? "cert=valid" : "cert=missing";
+        string updaterDetail = string.IsNullOrWhiteSpace(programFilesOverride) ? QueryUpdaterTaskStatus() : "";
+        string suffix = string.IsNullOrEmpty(updaterDetail)
+            ? $"stamp={(hasStamp ? "yes" : "no")}, {certDetail}"
+            : $"stamp={(hasStamp ? "yes" : "no")}, {certDetail}, {updaterDetail}";
 
         string pfRoot = !string.IsNullOrWhiteSpace(programFilesOverride)
             ? programFilesOverride
@@ -199,10 +204,10 @@ public static class ToolboxDoctorService
         string stageExe = Path.Combine(stageDir, "PowerPolicyHost.exe");
 
         if (!Directory.Exists(powerOut) || !File.Exists(Path.Combine(powerOut, "PowerPolicyHost.exe")))
-            return new DoctorCheck("power-policy-sync", "security", "warn", "out/power-policy not published yet", $"stamp={(hasStamp ? "yes" : "no")}, {certDetail}");
+            return new DoctorCheck("power-policy-sync", "security", "warn", "out/power-policy not published yet", suffix);
 
         if (!File.Exists(stageExe))
-            return new DoctorCheck("power-policy-sync", "security", "warn", "PowerPolicyHost not staged in Program Files", $"stamp={(hasStamp ? "yes" : "no")}, {certDetail}");
+            return new DoctorCheck("power-policy-sync", "security", "warn", "PowerPolicyHost not staged in Program Files", suffix);
 
         var drifted = new List<string>();
         foreach (string srcFile in Directory.EnumerateFiles(powerOut))
@@ -216,14 +221,79 @@ public static class ToolboxDoctorService
         }
 
         if (drifted.Count == 0)
-            return new DoctorCheck("power-policy-sync", "security", "ok", "PowerPolicyHost synced with Program Files", $"stamp={(hasStamp ? "yes" : "no")}, {certDetail}");
+            return new DoctorCheck("power-policy-sync", "security", "ok", "PowerPolicyHost synced with Program Files", suffix);
 
         return new DoctorCheck(
             "power-policy-sync",
             "security",
             "warn",
             $"drift: {string.Join(", ", drifted)}",
-            $"stamp={(hasStamp ? "yes" : "no")}, {certDetail}");
+            suffix);
+    }
+
+    public static (bool PackageInstalled, bool ModelsReady, string ModelDir) GetSherpaTtsStatus(string repoRoot)
+    {
+        string root = RepoLocator.CanonicalizePath(repoRoot);
+        string ttsRel = Path.Combine("tools", "tts");
+        string modelDir = Path.Combine(root, ttsRel, "models", "sherpa");
+        bool pkgInstalled = false;
+        try
+        {
+            string? ttsSite = StatusBridgeService.FindSitePackages(root, ttsRel, "tts");
+            if (ttsSite != null && Directory.Exists(ttsSite))
+                pkgInstalled = Directory.EnumerateDirectories(ttsSite, "sherpa_onnx-*.dist-info").Any();
+        }
+        catch
+        {
+            pkgInstalled = false;
+        }
+
+        bool hasModel = IsNonEmptyFile(Path.Combine(modelDir, "model.int8.onnx"))
+            || IsNonEmptyFile(Path.Combine(modelDir, "model.onnx"));
+        bool hasVoices = IsNonEmptyFile(Path.Combine(modelDir, "voices.bin"));
+        bool hasTokens = IsNonEmptyFile(Path.Combine(modelDir, "tokens.txt"));
+        return (pkgInstalled, hasModel && hasVoices && hasTokens, modelDir);
+    }
+
+    private static bool IsNonEmptyFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists && info.Length > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string QueryUpdaterTaskStatus()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+                Arguments = "/Query /TN \"\\Lat3ncyToolbox-PowerPolicy-Updater\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return "updater=unknown";
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(); } catch { }
+                return "updater=unknown";
+            }
+            return proc.ExitCode == 0 ? "updater=registered" : "updater=not-registered";
+        }
+        catch
+        {
+            return "updater=unknown";
+        }
     }
 
     private static DoctorCheck CheckPythonRuntimes(string root)
@@ -271,10 +341,11 @@ public static class ToolboxDoctorService
             if (!string.IsNullOrEmpty(ttsCfg) && File.Exists(ttsCfg))
                 is314 = InspectPyvenvCfg(ttsCfg).Is314;
             int mismatches = StatusBridgeService.CountLockMismatchesInVenv(root, ttsRel, "tts");
-            bool hasSherpa = Directory.EnumerateDirectories(ttsSite, "sherpa_onnx-*.dist-info").Any();
+            var (sherpaPkg, sherpaModels, _) = GetSherpaTtsStatus(root);
+            string sherpaState = sherpaPkg && sherpaModels ? "ready" : (sherpaPkg ? "pkg-only" : "optional");
             if (!is314) issues.Add("tts!=3.14");
             if (mismatches > 0) issues.Add($"tts mismatches={mismatches}");
-            notes.Add($"tts={(mismatches == 0 && is314 ? "ready" : "attention")}, sherpa={(hasSherpa ? "installed" : "optional")}");
+            notes.Add($"tts={(mismatches == 0 && is314 ? "ready" : "attention")}, sherpa={sherpaState}");
         }
         else
         {

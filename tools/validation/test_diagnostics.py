@@ -284,6 +284,24 @@ Add-Type 'public static class ToolboxReleaseHudProbe { public static bool Ping(i
                 for component in ('caret', 'hud'):
                     self.assertEqual('running' if mode == 'normal' else 'query-failed', result['residents'][component]['status'])
 
+    def test_new_translate_and_tts_engines_are_allowlisted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder) / 'config.toml'
+            for engine in ('openai', 'ollama', 'llm'):
+                with self.subTest(component='translate', engine=engine):
+                    cfg.write_text(f'engine="{engine}"\n', encoding='utf-8')
+                    res = doctor.config_summary(cfg, 'translate')
+                    self.assertEqual('ok', res['status'])
+                    self.assertEqual(engine, res['engine'])
+            cfg.write_text('engine="sherpa"\n', encoding='utf-8')
+            tts_res = doctor.config_summary(cfg, 'tts')
+            self.assertEqual('ok', tts_res['status'])
+            self.assertEqual('sherpa', tts_res['engine'])
+            cfg.write_text('engine="private-invalid"\n', encoding='utf-8')
+            bad = doctor.config_summary(cfg, 'tts')
+            self.assertEqual('invalid', bad['status'])
+            self.assertNotIn('private-invalid', json.dumps(bad))
+
 
 if __name__ == '__main__':
     unittest.main()

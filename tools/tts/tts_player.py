@@ -851,6 +851,31 @@ def parse_sherpa_speed(rate: str) -> float:
         return 1.0
 
 
+def sherpa_model_status(model_dir: str | None = None) -> dict:
+    """检查 Kokoro-82M / sherpa-onnx 离线模型文件是否就绪。"""
+    target_dir = model_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "sherpa")
+    int8_path = os.path.join(target_dir, "model.int8.onnx")
+    full_path = os.path.join(target_dir, "model.onnx")
+    model_file = ""
+    if os.path.isfile(int8_path) and os.path.getsize(int8_path) > 0:
+        model_file = int8_path
+    elif os.path.isfile(full_path) and os.path.getsize(full_path) > 0:
+        model_file = full_path
+    missing: list[str] = []
+    if not model_file:
+        missing.append("model.int8.onnx")
+    for name in ("voices.bin", "tokens.txt"):
+        p = os.path.join(target_dir, name)
+        if not (os.path.isfile(p) and os.path.getsize(p) > 0):
+            missing.append(name)
+    return {
+        "ready": len(missing) == 0,
+        "model_dir": target_dir,
+        "model_file": model_file,
+        "missing": missing,
+    }
+
+
 async def synthesize_sherpa_segment(
     seg_text: str,
     lang: str,
@@ -860,14 +885,13 @@ async def synthesize_sherpa_segment(
     log_text: bool = False,
 ) -> bool:
     """使用离线神经语音 sherpa-onnx（Kokoro-82M 多语种或 Piper）合成 WAV。未安装模型时静默返回 False 回退。"""
-    model_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "sherpa")
-    kokoro_model = os.path.join(model_dir, "model.int8.onnx")
-    if not os.path.isfile(kokoro_model):
-        kokoro_model = os.path.join(model_dir, "model.onnx")
+    status = sherpa_model_status()
+    if not status["ready"]:
+        return False
+    model_dir = status["model_dir"]
+    kokoro_model = status["model_file"]
     voices_bin = os.path.join(model_dir, "voices.bin")
     tokens_txt = os.path.join(model_dir, "tokens.txt")
-    if not (os.path.isfile(kokoro_model) and os.path.isfile(voices_bin) and os.path.isfile(tokens_txt)):
-        return False
 
     try:
         import sherpa_onnx  # type: ignore[import-not-found]

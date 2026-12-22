@@ -1317,6 +1317,14 @@ public sealed class ToolboxCoreTests : IDisposable
         var goodReport = ToolboxDoctorService.Run(repo, probeRpc: false, programFilesOverride: fakePf, vaultPathOverride: vaultPath);
         Assert.Contains(goodReport.Checks, c => c.Id == "configs" && c.Status == "ok");
         Assert.Equal(0, goodReport.FailCount);
+
+        var sherpaBefore = ToolboxDoctorService.GetSherpaTtsStatus(repo);
+        Assert.False(sherpaBefore.ModelsReady);
+        Directory.CreateDirectory(sherpaBefore.ModelDir);
+        File.WriteAllText(Path.Combine(sherpaBefore.ModelDir, "model.int8.onnx"), "stub");
+        File.WriteAllText(Path.Combine(sherpaBefore.ModelDir, "voices.bin"), "stub");
+        File.WriteAllText(Path.Combine(sherpaBefore.ModelDir, "tokens.txt"), "stub");
+        Assert.True(ToolboxDoctorService.GetSherpaTtsStatus(repo).ModelsReady);
     }
 
     [Fact]

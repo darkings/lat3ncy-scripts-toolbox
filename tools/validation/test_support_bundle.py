@@ -101,6 +101,18 @@ class SupportBundleTests(unittest.TestCase):
         safe = bundle.redact_report({'configs': ['private'], 'modules': {'tts': True}, 'logs': {'translate': {'statistics': ['private']}}})
         self.assertNotIn('private', json.dumps(safe))
 
+    def test_redact_report_accepts_llm_and_sherpa_engines_only(self):
+        for trans_eng in ('openai', 'ollama', 'llm'):
+            safe = bundle.redact_report({
+                'configs': {'translate': {'status': 'ok', 'engine': trans_eng}, 'tts': {'status': 'ok', 'engine': 'sherpa'}},
+                'logs': {'translate': {'lastEngineRoutes': {trans_eng: {'kind': 'none', 'calls': 1, 'failed': 0, 'cached': 0, 'skipped': 0, 'elapsedMs': 50}}}},
+            })
+            self.assertEqual(trans_eng, safe['configs']['translate']['engine'])
+            self.assertEqual('sherpa', safe['configs']['tts']['engine'])
+            self.assertIn(trans_eng, safe['logs']['translate']['lastEngineRoutes'])
+        bad = bundle.redact_report({'configs': {'translate': {'status': 'ok', 'engine': 'secret-engine'}}})
+        self.assertNotIn('engine', bad['configs']['translate'])
+
 
 if __name__ == '__main__':
     unittest.main()

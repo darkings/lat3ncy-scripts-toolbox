@@ -435,24 +435,59 @@ internal static class Program
 
     private static async Task<int> HandleOcrTieredAsync(string repo, string[] args)
     {
-        string? file = GetOption(args, "--image") ?? (args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : null);
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        string? file = GetOption(args, "--image") ?? args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal));
         if (string.IsNullOrWhiteSpace(file) || !File.Exists(file)) return 2;
         string? lang = GetOption(args, "--lang");
         bool fallbackRapid = args.Contains("--fallback-rapidocr", StringComparer.OrdinalIgnoreCase);
+        bool winRtTried = false;
 
-        try
+        if (!noRpc)
         {
-            byte[] bytes = await File.ReadAllBytesAsync(file);
-            var (text, lines, elapsedMs) = await WindowsNativeOcrService.RecognizeWithMetricsAsync(bytes, lang);
-            if (!string.IsNullOrWhiteSpace(text) || !fallbackRapid)
+            var rpcSw = System.Diagnostics.Stopwatch.StartNew();
+            var (connected, rpcJson) = ToolboxRpcClient.TryCallPayload(
+                repo,
+                new { cmd = "ocr-winrt", image = file, lang },
+                connectTimeoutMs: 150,
+                readTimeoutMs: 10000);
+            rpcSw.Stop();
+            if (connected && !string.IsNullOrWhiteSpace(rpcJson))
             {
-                Console.WriteLine(JsonSerializer.Serialize(new { ok = !string.IsNullOrWhiteSpace(text), engine = "winrt", lines, elapsedMs, text }));
-                return string.IsNullOrWhiteSpace(text) ? 1 : 0;
+                try
+                {
+                    using var doc = JsonDocument.Parse(rpcJson);
+                    if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True
+                        && doc.RootElement.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                    {
+                        string rpcText = tEl.GetString() ?? "";
+                        winRtTried = true;
+                        if (!string.IsNullOrWhiteSpace(rpcText) || !fallbackRapid)
+                        {
+                            Console.WriteLine(JsonSerializer.Serialize(new { ok = !string.IsNullOrWhiteSpace(rpcText), engine = "winrt", viaRpc = true, elapsedMs = rpcSw.ElapsedMilliseconds, text = rpcText }));
+                            return string.IsNullOrWhiteSpace(rpcText) ? 1 : 0;
+                        }
+                    }
+                }
+                catch { }
             }
         }
-        catch when (fallbackRapid)
+
+        if (!winRtTried)
         {
-            // Fall through to RapidOCR
+            try
+            {
+                byte[] bytes = await File.ReadAllBytesAsync(file);
+                var (text, lines, elapsedMs) = await WindowsNativeOcrService.RecognizeWithMetricsAsync(bytes, lang);
+                if (!string.IsNullOrWhiteSpace(text) || !fallbackRapid)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = !string.IsNullOrWhiteSpace(text), engine = "winrt", lines, elapsedMs, text }));
+                    return string.IsNullOrWhiteSpace(text) ? 1 : 0;
+                }
+            }
+            catch when (fallbackRapid)
+            {
+                // Fall through to RapidOCR
+            }
         }
 
         string ocrDir = Path.Combine(repo, "tools", "raycast-scripts", "ocr");

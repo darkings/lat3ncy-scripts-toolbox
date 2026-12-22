@@ -13,8 +13,8 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-ENGINES = {'ocr': {'system', 'winrt', 'rapidocr', 'auto'}, 'translate': {'tencent', 'aliyun', 'google_gtx', 'mymemory'},
-           'tts': {'auto', 'edge', 'winrt'}}
+ENGINES = {'ocr': {'system', 'winrt', 'rapidocr', 'auto'}, 'translate': {'tencent', 'aliyun', 'google_gtx', 'mymemory', 'openai', 'ollama', 'llm'},
+           'tts': {'auto', 'edge', 'winrt', 'sherpa'}}
 TRANSLATE_ALIASES = {'google': 'google_gtx', 'gtx': 'google_gtx', 'ali': 'aliyun', 'alibaba': 'aliyun',
                      'alimt': 'aliyun', 'aliyun_mt': 'aliyun', 'tmt': 'tencent', 'qcloud': 'tencent',
                      'tencentcloud': 'tencent', 'tencent_mt': 'tencent'}
@@ -90,10 +90,10 @@ def log_summary(path: Path, component: str) -> dict:
         # Anchored to production AHK records. A detail= field cannot inject one.
         tts = re.compile(r'^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[AHK\] 朗读结束 request=[A-Za-z0-9_-]+ status=(success|failed|timeout|cancelled) kind=(none|input|synthesis|playback|timeout|internal|cancelled|protocol) exit=(-?\d{1,3})$')
         stamp = r'\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] '
-        engines = r'(tencent|aliyun|google_gtx|mymemory)'
+        engines = r'(tencent|aliyun|google_gtx|mymemory|openai|ollama|llm)'
         translate = re.compile('^'+stamp+r'(ok|ok-popup|fail|delivery-failed|start-failed|partial) id=\d+(?: .*)?$')
         fallback = re.compile('^'+stamp+r'fallback preferred='+engines+r' engine=(google_gtx|mymemory) reason=(credentials|auth|network|timeout|too_long)$')
-        success = re.compile('^'+stamp+r'(ok|ok-popup) id=\d+ engine=(tencent|aliyun|google_gtx|mymemory|identity|mixed) cached=([01])(?: chars=\d+)?$')
+        success = re.compile('^'+stamp+r'(ok|ok-popup) id=\d+ engine=(tencent|aliyun|google_gtx|mymemory|openai|ollama|llm|identity|mixed) cached=([01])(?: chars=\d+)?$')
         ocr = re.compile(r'^(\d\d:\d\d:\d\d) py (done exit=(0|1)|error exit=1(?: .*)?)$')
         for line in tail.splitlines():
             if component == 'translate':

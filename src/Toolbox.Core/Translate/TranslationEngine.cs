@@ -64,20 +64,26 @@ public sealed partial class TranslationEngine
     private readonly HttpClient _http;
     private readonly string? _vaultPathOverride;
     private readonly string? _cooldownPathOverride;
+    private readonly bool _allowEnvFallback;
 
     public TranslationEngine(
         string repoRoot,
         HttpClient? httpClient = null,
         RollingLogger? logger = null,
         string? vaultPathOverride = null,
-        string? cooldownPathOverride = null)
+        string? cooldownPathOverride = null,
+        bool? allowEnvFallback = null)
     {
         _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
         _http = httpClient ?? SharedHttp;
         _logger = logger ?? new RollingLogger(Path.Combine(RepoLocator.GetLocalAppDataRoot(), "translate.log"));
         _vaultPathOverride = vaultPathOverride;
         _cooldownPathOverride = cooldownPathOverride;
+        _allowEnvFallback = allowEnvFallback ?? (vaultPathOverride == null);
     }
+
+    private string? ResolveSecret(string key, string? envVarName = null) =>
+        CredentialStore.ResolveSecret(key, envVarName, _vaultPathOverride, _allowEnvFallback);
 
     public string ConfigPath => Path.Combine(_repoRoot, "tools", "translate", "config.toml");
 
@@ -212,7 +218,7 @@ public sealed partial class TranslationEngine
 
         try
         {
-            string? apiKey = CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride);
+            string? apiKey = ResolveSecret("openai.api_key", "OPENAI_API_KEY");
             string payload = JsonSerializer.Serialize(new
             {
                 model,
@@ -876,7 +882,7 @@ public sealed partial class TranslationEngine
 
         try
         {
-            string? apiKey = CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride);
+            string? apiKey = ResolveSecret("openai.api_key", "OPENAI_API_KEY");
             string payload = JsonSerializer.Serialize(new
             {
                 model,
@@ -1000,8 +1006,8 @@ public sealed partial class TranslationEngine
 
     private async Task<string> TranslateTencentAsync(string text, string src, string tgt, TomlDocumentStore.TomlDocument cfg, CancellationToken ct)
     {
-        string? secretId = CredentialStore.ResolveSecret("tencent.secret_id", "TENCENTCLOUD_SECRET_ID", _vaultPathOverride);
-        string? secretKey = CredentialStore.ResolveSecret("tencent.secret_key", "TENCENTCLOUD_SECRET_KEY", _vaultPathOverride);
+        string? secretId = ResolveSecret("tencent.secret_id", "TENCENTCLOUD_SECRET_ID");
+        string? secretKey = ResolveSecret("tencent.secret_key", "TENCENTCLOUD_SECRET_KEY");
         if (string.IsNullOrWhiteSpace(secretId) || string.IsNullOrWhiteSpace(secretKey))
             throw new MissingCredentialsException();
 
@@ -1056,10 +1062,10 @@ public sealed partial class TranslationEngine
 
     private async Task<string> TranslateAliyunAsync(string text, string src, string tgt, TomlDocumentStore.TomlDocument cfg, CancellationToken ct)
     {
-        string? accessKeyId = CredentialStore.ResolveSecret("aliyun.access_key_id", "ALIBABA_CLOUD_ACCESS_KEY_ID", _vaultPathOverride)
-            ?? Environment.GetEnvironmentVariable("ALIYUN_ACCESS_KEY_ID");
-        string? accessKeySecret = CredentialStore.ResolveSecret("aliyun.access_key_secret", "ALIBABA_CLOUD_ACCESS_KEY_SECRET", _vaultPathOverride)
-            ?? Environment.GetEnvironmentVariable("ALIYUN_ACCESS_KEY_SECRET");
+        string? accessKeyId = ResolveSecret("aliyun.access_key_id", "ALIBABA_CLOUD_ACCESS_KEY_ID")
+            ?? ResolveSecret("aliyun.access_key_id", "ALIYUN_ACCESS_KEY_ID");
+        string? accessKeySecret = ResolveSecret("aliyun.access_key_secret", "ALIBABA_CLOUD_ACCESS_KEY_SECRET")
+            ?? ResolveSecret("aliyun.access_key_secret", "ALIYUN_ACCESS_KEY_SECRET");
         if (string.IsNullOrWhiteSpace(accessKeyId) || string.IsNullOrWhiteSpace(accessKeySecret))
             throw new MissingCredentialsException();
 
@@ -1224,17 +1230,17 @@ public sealed partial class TranslationEngine
         return engine switch
         {
             "tencent" => BuildFp(engine,
-                CredentialStore.ResolveSecret("tencent.secret_id", "TENCENTCLOUD_SECRET_ID", _vaultPathOverride),
+                ResolveSecret("tencent.secret_id", "TENCENTCLOUD_SECRET_ID"),
                 SanitizeHost(cfg.GetString("tencent.endpoint", "tmt.tencentcloudapi.com")),
                 cfg.GetString("tencent.region", "ap-shanghai"),
                 cfg.GetInt("tencent.project_id", 0).ToString()),
             "aliyun" => BuildFp(engine,
-                CredentialStore.ResolveSecret("aliyun.access_key_id", "ALIBABA_CLOUD_ACCESS_KEY_ID", _vaultPathOverride)
-                    ?? Environment.GetEnvironmentVariable("ALIYUN_ACCESS_KEY_ID"),
+                ResolveSecret("aliyun.access_key_id", "ALIBABA_CLOUD_ACCESS_KEY_ID")
+                    ?? ResolveSecret("aliyun.access_key_id", "ALIYUN_ACCESS_KEY_ID"),
                 SanitizeHost(cfg.GetString("aliyun.endpoint", "mt.cn-hangzhou.aliyuncs.com")),
                 "", ""),
             "openai" or "llm" or "ollama" => BuildFp("openai",
-                CredentialStore.ResolveSecret("openai.api_key", "OPENAI_API_KEY", _vaultPathOverride),
+                ResolveSecret("openai.api_key", "OPENAI_API_KEY"),
                 cfg.GetString("openai.base_url", "").TrimEnd('/'),
                 cfg.GetString("openai.model", "translategemma"),
                 ""),

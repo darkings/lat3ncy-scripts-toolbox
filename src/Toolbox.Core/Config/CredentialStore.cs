@@ -152,13 +152,13 @@ public static class CredentialStore
         }
     }
 
-    public static string? ResolveSecret(string key, string? envVarName = null, string? vaultPath = null)
+    public static string? ResolveSecret(string key, string? envVarName = null, string? vaultPath = null, bool allowEnvFallback = true)
     {
         var all = LoadAll(vaultPath);
         if (all.TryGetValue(key, out string? stored) && !string.IsNullOrWhiteSpace(stored))
             return stored;
 
-        if (!string.IsNullOrWhiteSpace(envVarName))
+        if (allowEnvFallback && !string.IsNullOrWhiteSpace(envVarName))
         {
             string? env = Environment.GetEnvironmentVariable(envVarName);
             if (!string.IsNullOrWhiteSpace(env))

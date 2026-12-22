@@ -664,6 +664,7 @@ public sealed class ToolboxCoreTests : IDisposable
         var (okAli, msgAli) = await engine.TestProviderAsync("aliyun");
         Assert.False(okAli);
         Assert.Contains("密钥", msgAli);
+        Assert.Null(CredentialStore.ResolveSecret("tencent.secret_id", "TEMP", vault, allowEnvFallback: false));
     }
 
     [Fact]

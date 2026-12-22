@@ -79,6 +79,30 @@ function Get-ToolboxPythonExe {
 
 function Invoke-LightsOffOnce {
   # Ambient 没在跑时才调用。已在跑会抢 Hi75 HID。
+  $nativeCli = Join-Path $repositoryRoot 'out\toolbox-cli.exe'
+  if (Test-Path -LiteralPath $nativeCli -PathType Leaf) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $nativeCli
+    $psi.Arguments = "rgb lights-off --repo `"$repositoryRoot`""
+    $psi.WorkingDirectory = $repositoryRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+      if (-not $proc.Start()) {
+        throw "failed to start $nativeCli rgb lights-off"
+      }
+      if (-not $proc.WaitForExit(12000)) {
+        try { $proc.Kill() } catch {}
+        throw 'toolbox-cli rgb lights-off timed out'
+      }
+      return ($proc.ExitCode -eq 0)
+    } finally {
+      $proc.Dispose()
+    }
+  }
   if (-not (Test-Path -LiteralPath $ambientPy -PathType Leaf)) {
     throw "missing $ambientPy"
   }

@@ -65,9 +65,41 @@ public sealed class WatchdogService
 
     public bool IsAhkRunning()
     {
+        if (TryOpenAhkMutex(AhkInstanceMutexName))
+            return true;
+
+        // From SSH Session 0, `Local\` resolves to Session 0 rather than the interactive desktop session.
+        if (Process.GetCurrentProcess().SessionId == 0)
+        {
+            var sessions = new HashSet<int>();
+            foreach (string procName in new[] { "AutoHotkey64", "AutoHotkey32", "AutoHotkeyUX" })
+            {
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName(procName))
+                    {
+                        using (p)
+                        {
+                            if (p.SessionId > 0) sessions.Add(p.SessionId);
+                        }
+                    }
+                }
+                catch { }
+            }
+            foreach (int sid in sessions)
+            {
+                if (TryOpenAhkMutex($@"Session\{sid}\Lat3ncyToolboxInstance-{InstanceHash}"))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryOpenAhkMutex(string name)
+    {
         try
         {
-            if (Mutex.TryOpenExisting(AhkInstanceMutexName, out var m))
+            if (Mutex.TryOpenExisting(name, out var m))
             {
                 m.Dispose();
                 return true;

@@ -68,12 +68,15 @@ function Get-RgbProcessSnapshot {
     if(-not $IdentityProvider){$IdentityProvider={param($Id) Get-ToolboxProcessStartIdentity -ProcessId $Id}}
     $owned=[Collections.Generic.List[object]]::new();$foreign=$false;$unknown=$false
     $root=ConvertTo-RgbPath $RgbRoot;$scriptPath=ConvertTo-RgbPath (Join-Path $RgbRoot 'ambient.py')
+    $repoRoot=Split-Path (Split-Path $RgbRoot -Parent) -Parent
+    $nativeBg=ConvertTo-RgbPath (Join-Path $repoRoot 'out\toolbox-bg.exe')
+    $nativeCli=ConvertTo-RgbPath (Join-Path $repoRoot 'out\toolbox-cli.exe')
     $startPath=ConvertTo-RgbPath (Join-Path $RgbRoot 'Start-Ambient.ps1')
     $dist=$root+'\dist\'
     try {$all=@(& $ProcessProvider)}catch{return [pscustomobject]@{Status='unknown';Processes=@()}}
     # Python first, so child helper ownership can be tied to a verified parent.
-    $ordered=@($all | Where-Object {(Get-RgbValue $_ 'Name') -in @('python.exe','pythonw.exe')})+
-        @($all | Where-Object {(Get-RgbValue $_ 'Name') -notin @('python.exe','pythonw.exe')})
+    $ordered=@($all | Where-Object {$null -ne $_ -and (Get-RgbValue $_ 'Name') -in @('python.exe','pythonw.exe')})+
+        @($all | Where-Object {$null -ne $_ -and (Get-RgbValue $_ 'Name') -notin @('python.exe','pythonw.exe')})
     foreach($process in $ordered){
         $name=[string](Get-RgbValue $process 'Name');$role='';$mine=$false
         try {
@@ -98,7 +101,21 @@ function Get-RgbProcessSnapshot {
                     }
                 }
                 $role='hi75'
-            }elseif($name -in @('powershell.exe','pwsh.exe')){
+            }elseif($name -ieq 'toolbox-bg.exe'){
+                $arguments=@(Get-RgbArguments ([string](Get-RgbValue $process 'CommandLine')))
+                if($arguments.Count -lt 2 -or $arguments[1] -ine 'rgb-ambient'){continue}
+                $exePath=ConvertTo-RgbPath ([string](Get-RgbValue $process 'ExecutablePath'))
+                $mine=($exePath -ceq $nativeBg);$role='ambient'
+            }elseif($name -ieq 'toolbox-cli.exe'){
+                $arguments=@(Get-RgbArguments ([string](Get-RgbValue $process 'CommandLine')))
+                if($arguments.Count -lt 3 -or $arguments[1] -ine 'rgb'){continue}
+                $sub=$arguments[2].ToLowerInvariant()
+                if($sub -notin @('ambient','lights-off','dry-run','bench')){continue}
+                $exePath=ConvertTo-RgbPath ([string](Get-RgbValue $process 'ExecutablePath'))
+                $mine=($exePath -ceq $nativeCli)
+                if($sub -in @('dry-run','bench') -and -not $mine){continue}
+                $role=if($sub -in @('dry-run','bench')){'observer'}elseif($sub -eq 'lights-off'){'once'}else{'ambient'}
+            }elseif($name -ieq 'powershell.exe' -or $name -ieq 'pwsh.exe'){
                 # An unreadable arbitrary PowerShell host is never a kill target.
                 $line=[string](Get-RgbValue $process 'CommandLine');if(-not $line){continue}
                 $arguments=@(Get-RgbArguments $line);$index=[Array]::IndexOf($arguments,'-File')
@@ -180,10 +197,16 @@ function Get-RgbOwnedTask {
     if($task.TaskName -ne 'RGB-Ambient' -or $task.TaskPath -ne '\' -or @($task.Actions).Count -ne 1){throw 'rgb-task-owner'}
     $action=$task.Actions[0];$exe=[IO.Path]::GetFileName($action.Execute)
     $arguments=@(Get-RgbArguments ('"'+$action.Execute+'" '+$action.Arguments))
+    $repoRoot=Split-Path (Split-Path $RgbRoot -Parent) -Parent
+    $nativeBg=ConvertTo-RgbPath (Join-Path $repoRoot 'out\toolbox-bg.exe')
     if($exe -imatch '^pythonw?\.exe$'){
         if($arguments.Count -ne 3 -or $arguments[1] -cne '-u' -or
             (ConvertTo-RgbPath $arguments[2]) -cne (ConvertTo-RgbPath (Join-Path $RgbRoot 'ambient.py')) -or
             (ConvertTo-RgbPath $action.WorkingDirectory) -cne (ConvertTo-RgbPath $RgbRoot)){throw 'rgb-task-owner'}
+    }elseif($exe -ieq 'toolbox-bg.exe'){
+        if($arguments.Count -ne 2 -or $arguments[1] -cne 'rgb-ambient' -or
+            (ConvertTo-RgbPath $action.Execute) -cne $nativeBg -or
+            (ConvertTo-RgbPath $action.WorkingDirectory) -cne (ConvertTo-RgbPath $repoRoot)){throw 'rgb-task-owner'}
     }elseif($exe -in @('powershell.exe','pwsh.exe')){
         $index=[Array]::IndexOf($arguments,'-File')
         if($index -lt 0 -or $index+1 -ge $arguments.Count -or

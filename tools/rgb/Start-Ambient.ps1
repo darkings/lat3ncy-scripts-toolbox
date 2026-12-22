@@ -106,7 +106,11 @@ function Get-AmbientPythonwExe {
     return $null
 }
 
-if (-not (Test-Path -LiteralPath $ambientPy -PathType Leaf)) {
+$repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$nativeBg = Join-Path $repoRoot 'out\toolbox-bg.exe'
+$useNative = Test-Path -LiteralPath $nativeBg -PathType Leaf
+
+if (-not $useNative -and -not (Test-Path -LiteralPath $ambientPy -PathType Leaf)) {
     Write-AmbientHost "missing $ambientPy" "Red"
     exit 1
 }
@@ -120,6 +124,26 @@ $existing = @($snapshot.Processes | Where-Object {$_.Role -eq 'ambient'})
 if ($existing.Count -gt 0) {
     $pids = ($existing | ForEach-Object { $_.ProcessId }) -join ", "
     Write-AmbientHost "already running PID $pids (reuse, not restarting)" "Green"
+    exit 0
+}
+
+if ($useNative) {
+    try {
+        $proc = Start-HiddenProcess -FilePath $nativeBg `
+            -ArgumentList 'rgb-ambient' `
+            -WorkingDirectory $repoRoot `
+            -PassThru
+    } catch {
+        Write-AmbientHost "start failed: $($_.Exception.Message)" "Red"
+        exit 1
+    }
+    if (-not $proc) {
+        Write-AmbientHost "start returned no process" "Red"
+        exit 1
+    }
+    if (-not $Wait -and $Host.Name -eq "ConsoleHost") {
+        Write-AmbientHost "started native PID $($proc.Id) $nativeBg rgb-ambient" "Green"
+    }
     exit 0
 }
 

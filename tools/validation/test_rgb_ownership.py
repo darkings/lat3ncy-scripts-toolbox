@@ -222,5 +222,32 @@ Clear-RgbQuitRequest $path $new;if([IO.File]::Exists($path)){throw 'own request 
                 self.assertNotIn(b'TASK_BODY_BLOCKED', run.stdout + run.stderr)
                 self.assertFalse((self.rgb / 'logs').exists())
 
+    def test_native_toolbox_bg_rgb_ambient_process_and_task_ownership(self):
+        bg_exe = str(self.repo / 'out' / 'toolbox-bg.exe')
+        other_bg = str(Path(self.temp.name) / 'other' / 'out' / 'toolbox-bg.exe')
+        self.ps(f'''
+$bgExe = '{bg_exe.replace("'", "''")}'
+$otherBg = '{other_bg.replace("'", "''")}'
+$repoRoot = Split-Path (Split-Path $RgbRoot -Parent) -Parent
+$nativeId = {{ param($Id) [pscustomobject]@{{ Status='present'; Name='toolbox-bg'; StartTicks=$ticks }} }}
+$nativeProcs = @(
+  [pscustomobject]@{{ Name='toolbox-bg.exe'; ProcessId=81101; ExecutablePath=$bgExe; CommandLine=('"'+$bgExe+'" rgb-ambient'); CreationDate=$when; ParentProcessId=1 }},
+  [pscustomobject]@{{ Name='toolbox-bg.exe'; ProcessId=81102; ExecutablePath=$bgExe; CommandLine=('"'+$bgExe+'" watchdog'); CreationDate=$when; ParentProcessId=1 }}
+)
+$snap = Get-RgbProcessSnapshot -RgbRoot $RgbRoot -ProcessProvider {{ $nativeProcs }} -IdentityProvider $nativeId
+if ($snap.Status -ne 'running' -or $snap.Processes.Count -ne 1 -or $snap.Processes[0].ProcessId -ne 81101 -or $snap.Processes[0].Role -ne 'ambient') {{ throw ("owned native snapshot failed: status=$($snap.Status) count=$($snap.Processes.Count)") }}
+$foreignProcs = @([pscustomobject]@{{ Name='toolbox-bg.exe'; ProcessId=81201; ExecutablePath=$otherBg; CommandLine=('"'+$otherBg+'" rgb-ambient'); CreationDate=$when; ParentProcessId=1 }})
+$fsnap = Get-RgbProcessSnapshot -RgbRoot $RgbRoot -ProcessProvider {{ $foreignProcs }} -IdentityProvider $nativeId
+if ($fsnap.Status -ne 'foreign') {{ throw 'foreign native snapshot failed' }}
+$goodTask = [pscustomobject]@{{ TaskName='RGB-Ambient'; TaskPath='\\'; State='Running'; Actions=@([pscustomobject]@{{ Execute=$bgExe; Arguments='rgb-ambient'; WorkingDirectory=$repoRoot }}) }}
+$t = Get-RgbOwnedTask -RgbRoot $RgbRoot -TaskProvider {{ @($goodTask) }}
+if (-not $t) {{ throw 'good native task rejected' }}
+$badTask = [pscustomobject]@{{ TaskName='RGB-Ambient'; TaskPath='\\'; State='Running'; Actions=@([pscustomobject]@{{ Execute=$otherBg; Arguments='rgb-ambient'; WorkingDirectory=$repoRoot }}) }}
+$rejected = $false
+try {{ $null = Get-RgbOwnedTask -RgbRoot $RgbRoot -TaskProvider {{ @($badTask) }} }} catch {{ $rejected = $true }}
+if (-not $rejected) {{ throw 'bad native task accepted' }}
+Write-Output 'NATIVE_RGB_OWNERSHIP_OK'
+''')
+
 
 if __name__ == '__main__': unittest.main()

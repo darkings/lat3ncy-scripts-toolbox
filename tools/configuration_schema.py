@@ -145,7 +145,7 @@ MODULES = {
     ]),
     'rgb': dict(title='氛围灯', path='tools/rgb/config.toml',
         effect='保存后需重启 Ambient 才生效。此页不启动 OpenRGB、不连接 HID、不改变灯光。', fields=[
-        field('capture.backend', '抓屏后端', 'mss', choices=['mss', 'pil', 'dxcam', 'auto']),
+        field('capture.backend', '抓屏后端', 'bitblt', choices=['bitblt', 'wgc', 'auto', 'mss', 'pil', 'dxcam']),
         field('capture.output_w', '采样宽度', 32, minimum=1, maximum=4096),
         field('capture.output_h', '采样高度', 32, minimum=1, maximum=4096),
         field('capture.monitor', '显示器编号（0 为虚拟桌面）', 1, minimum=0, maximum=64),

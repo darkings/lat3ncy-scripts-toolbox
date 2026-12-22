@@ -26,7 +26,6 @@ trap {
 $repositoryRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $rgbRoot = Join-Path $repositoryRoot 'tools\rgb'
 . (Join-Path $rgbRoot 'RgbRuntime.ps1')
-$ambientPy = Join-Path $rgbRoot 'ambient.py'
 $startScript = Join-Path $rgbRoot 'Start-Ambient.ps1'
 . (Join-Path $repositoryRoot 'tools\ToolboxControls.ps1')
 if(-not(Test-ToolboxModuleEnabled -Module rgb -RepoRoot $repositoryRoot)){return}
@@ -37,83 +36,16 @@ function Test-AmbientRunning {
   return (@($ambientSnapshot.Processes | Where-Object {$_.Role -eq 'ambient'}).Count -gt 0)
 }
 
-function Get-ToolboxPythonExe {
-  # 优先工具箱统一的 Python 3.14（OCR .venv314 base / uv cpython-3.14 / Python314）。
-  $venvCfg = Join-Path $repositoryRoot 'tools\raycast-scripts\ocr\.venv314\pyvenv.cfg'
-  if (Test-Path -LiteralPath $venvCfg -PathType Leaf) {
-    $cfgText = [System.IO.File]::ReadAllText($venvCfg, [System.Text.Encoding]::UTF8)
-    if ($cfgText -match '(?m)^version(?:_info)?\s*=\s*3\.14(?:\.\d+)?\s*$' -and $cfgText -match '(?m)^home\s*=\s*(.+?)\s*$') {
-      $cand = Join-Path $Matches[1].Trim() 'python.exe'
-      if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
-    }
-  }
-  foreach ($uvRoot in @(
-    (Join-Path $env:LOCALAPPDATA 'uv\python'),
-    (Join-Path $env:USERPROFILE 'scoop\persist\uv\python\versions')
-  )) {
-    if ($uvRoot -and (Test-Path -LiteralPath $uvRoot -PathType Container)) {
-      $dir = Get-ChildItem -LiteralPath $uvRoot -Directory -Filter 'cpython-3.14*' -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($dir) {
-        $cand = Join-Path $dir.FullName 'python.exe'
-        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
-      }
-    }
-  }
-  # --lights-off 要等退出码，用 python.exe 而不是 pythonw。
-  $cmd = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-  if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
-    return $cmd.Source
-  }
-  $wcmd = Get-Command pythonw.exe -CommandType Application -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-  if ($wcmd -and $wcmd.Source) {
-    $sibling = Join-Path (Split-Path -LiteralPath $wcmd.Source) 'python.exe'
-    if (Test-Path -LiteralPath $sibling) {
-      return $sibling
-    }
-    return $wcmd.Source
-  }
-  return $null
-}
-
 function Invoke-LightsOffOnce {
   # Ambient 没在跑时才调用。已在跑会抢 Hi75 HID。
   $nativeCli = Join-Path $repositoryRoot 'out\toolbox-cli.exe'
-  if (Test-Path -LiteralPath $nativeCli -PathType Leaf) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $nativeCli
-    $psi.Arguments = "rgb lights-off --repo `"$repositoryRoot`""
-    $psi.WorkingDirectory = $repositoryRoot
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
-    $proc = New-Object System.Diagnostics.Process
-    $proc.StartInfo = $psi
-    try {
-      if (-not $proc.Start()) {
-        throw "failed to start $nativeCli rgb lights-off"
-      }
-      if (-not $proc.WaitForExit(12000)) {
-        try { $proc.Kill() } catch {}
-        throw 'toolbox-cli rgb lights-off timed out'
-      }
-      return ($proc.ExitCode -eq 0)
-    } finally {
-      $proc.Dispose()
-    }
-  }
-  if (-not (Test-Path -LiteralPath $ambientPy -PathType Leaf)) {
-    throw "missing $ambientPy"
-  }
-  $python = Get-ToolboxPythonExe
-  if (-not $python) {
-    throw '未找到 python.exe，无法在 Ambient 未运行时关灯'
+  if (-not (Test-Path -LiteralPath $nativeCli -PathType Leaf)) {
+    throw "missing $nativeCli (run scripts\Build-Toolbox.ps1)"
   }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = $python
-  $psi.Arguments = "-u `"$ambientPy`" --lights-off"
-  $psi.WorkingDirectory = $rgbRoot
+  $psi.FileName = $nativeCli
+  $psi.Arguments = "rgb lights-off --repo `"$repositoryRoot`""
+  $psi.WorkingDirectory = $repositoryRoot
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
@@ -121,11 +53,11 @@ function Invoke-LightsOffOnce {
   $proc.StartInfo = $psi
   try {
     if (-not $proc.Start()) {
-      throw "failed to start $python --lights-off"
+      throw "failed to start $nativeCli rgb lights-off"
     }
     if (-not $proc.WaitForExit(12000)) {
       try { $proc.Kill() } catch {}
-      throw 'ambient.py --lights-off timed out'
+      throw 'toolbox-cli rgb lights-off timed out'
     }
     return ($proc.ExitCode -eq 0)
   } finally {

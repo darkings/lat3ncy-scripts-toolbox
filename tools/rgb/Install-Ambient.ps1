@@ -1,7 +1,6 @@
 ﻿#Requires -Version 5.1
 # 注册登录常驻任务 RGB-Ambient（当前用户、普通权限、无窗口）。
-# 任务直接跑 pythonw.exe ambient.py，不再包一层 powershell.exe。
-# powershell -Wait 是 CUI 进程，Win11 默认终端会弹出 Write-Host 那几行。
+# 任务直接执行原生 C# out\toolbox-bg.exe rgb-ambient，不再依赖 Python 或 powershell waiter。
 # 创建任务在本机需要提权；任务本身不 Highest，ambient 只连 6742 + 用户态 HID。
 # -Unregister 删除任务并停止进程。
 # 本文件必须保存为 UTF-8 with BOM，否则 Windows PowerShell 5.1 会按系统 ANSI 误读中文。
@@ -21,10 +20,11 @@ try {
 }
 
 $root = $PSScriptRoot
+$repoRoot = Split-Path (Split-Path $root -Parent) -Parent
 . (Join-Path $root 'RgbRuntime.ps1')
 . (Join-Path $root '..\ToolboxControls.ps1')
 $taskName = "RGB-Ambient"
-$ambientPy = Join-Path $root "ambient.py"
+$nativeBg = Join-Path $repoRoot 'out\toolbox-bg.exe'
 $startScript = Join-Path $root "Start-Ambient.ps1"
 $stopScript = Join-Path $root "Stop-Ambient.ps1"
 $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -43,24 +43,6 @@ function Test-AmbientAdmin {
 function Get-AmbientElevator {
     if (Get-Command gsudo -ErrorAction SilentlyContinue) { return "gsudo" }
     if (Get-Command sudo -ErrorAction SilentlyContinue) { return "sudo" }
-    return $null
-}
-
-function Get-AmbientPythonwExe {
-    # 计划任务不继承交互 PATH，必须写入 pythonw 绝对路径。
-    $wcmd = Get-Command pythonw.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($wcmd -and $wcmd.Source -and (Test-Path -LiteralPath $wcmd.Source)) {
-        return $wcmd.Source
-    }
-    $cmd = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($cmd -and $cmd.Source) {
-        $sibling = Join-Path (Split-Path -LiteralPath $cmd.Source) "pythonw.exe"
-        if (Test-Path -LiteralPath $sibling) {
-            return $sibling
-        }
-    }
     return $null
 }
 
@@ -116,8 +98,8 @@ if ($Unregister) {
     exit 0
 }
 
-if (-not (Test-Path -LiteralPath $ambientPy -PathType Leaf)) {
-    Write-AmbientHost "missing $ambientPy" "Red"
+if (-not (Test-Path -LiteralPath $nativeBg -PathType Leaf)) {
+    Write-AmbientHost "missing $nativeBg (run scripts\Build-Toolbox.ps1)" "Red"
     exit 1
 }
 if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
@@ -125,21 +107,15 @@ if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) {
     exit 1
 }
 
-$pythonw = Get-AmbientPythonwExe
-if (-not $pythonw) {
-    Write-AmbientHost "pythonw.exe not found. Install Python or add it to PATH." "Red"
-    exit 1
-}
-
 # 登录后延迟 15s：等 DWM。OpenRGB SDK 由系统服务提供，不依赖登录任务。
-# 直接执行 pythonw：GUI 子系统，不会被 Windows Terminal 接走。
+# 直接执行原生 GUI 子系统 toolbox-bg.exe，不会被 Windows Terminal 接走。
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $trigger.Delay = "PT15S"
 
-$arguments = "-u `"$ambientPy`""
-$action = New-ScheduledTaskAction -Execute $pythonw -Argument $arguments -WorkingDirectory $root
-# 任务以当前用户交互会话跑，不要 Highest
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+$action = New-ScheduledTaskAction -Execute $nativeBg -Argument 'rgb-ambient' -WorkingDirectory $repoRoot
+# 任务以当前用户交互会话跑，不要 Highest；使用 WindowsIdentity 兼容 SSH Session 0。
+$userId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
 
 # ExecutionTimeLimit=0 表示不限时；默认 72h 会把常驻进程杀掉
 $settings = New-ScheduledTaskSettingsSet `
@@ -150,14 +126,14 @@ $settings = New-ScheduledTaskSettingsSet `
     -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit ([TimeSpan]::Zero)
 
-$description = "RGB Ambient - desktop color to fans and keyboard (pythonw, no console)"
+$description = "RGB Ambient - native C# desktop color to fans and keyboard (toolbox-bg.exe, no console)"
 
 $existing = Get-RgbOwnedTask $root
 if ($existing) {
-    Write-AmbientHost "update task $taskName -> $pythonw"
+    Write-AmbientHost "update task $taskName -> $nativeBg rgb-ambient"
     Set-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null
 } else {
-    Write-AmbientHost "create task $taskName -> $pythonw"
+    Write-AmbientHost "create task $taskName -> $nativeBg rgb-ambient"
     Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description | Out-Null
 }
 
@@ -170,7 +146,7 @@ Write-AmbientHost "task ready ($($task.State))" "Green"
 
 Write-AmbientHost "starting now"
 try {
-    if(Test-ToolboxModuleEnabled -Module rgb -RepoRoot (Split-Path (Split-Path $root -Parent) -Parent)){
+    if(Test-ToolboxModuleEnabled -Module rgb -RepoRoot $repoRoot){
         $null=Get-RgbOwnedTask $root
         Start-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
     } else {Write-AmbientHost 'RGB is disabled; task installed without starting devices.' 'Yellow'}
@@ -188,18 +164,18 @@ $snapshot=Get-RgbProcessSnapshot $root
 $running=@($snapshot.Processes | Where-Object {$_.Role -eq 'ambient'})
 if ($running.Count -gt 0) {
     $pids = ($running | ForEach-Object { $_.ProcessId }) -join ", "
-    Write-AmbientHost "python running PID $pids" "Green"
+    Write-AmbientHost "native ambient running PID $pids" "Green"
 } else {
-    Write-AmbientHost "python not seen yet; check logs\ambient.err.log" "Yellow"
+    Write-AmbientHost "native ambient not seen yet; check toolbox-cli rgb status" "Yellow"
 }
 
 Write-Host ""
 Write-Host "--------------------------------------------------------------" -ForegroundColor Cyan
-Write-Host " RGB Ambient installed (pythonw, at logon +15s)" -ForegroundColor Cyan
-Write-Host " Task : $taskName -> $pythonw" -ForegroundColor Cyan
+Write-Host " RGB Ambient installed (native C# toolbox-bg.exe, at logon +15s)" -ForegroundColor Cyan
+Write-Host " Task : $taskName -> $nativeBg rgb-ambient" -ForegroundColor Cyan
 Write-Host " Start: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\rgb\Start-Ambient.ps1" -ForegroundColor Cyan
 Write-Host " Stop : powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\rgb\Stop-Ambient.ps1" -ForegroundColor Cyan
-Write-Host " Log  : Get-Content .\tools\rgb\logs\ambient.out.log -Tail 20 -Wait" -ForegroundColor Cyan
+Write-Host " Stat : .\out\toolbox-cli.exe rgb status" -ForegroundColor Cyan
 Write-Host " Remove: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\rgb\Install-Ambient.ps1 -Unregister" -ForegroundColor Cyan
 Write-Host "--------------------------------------------------------------" -ForegroundColor Cyan
 } finally {Exit-RgbOperation $lease}

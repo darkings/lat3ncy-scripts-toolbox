@@ -492,7 +492,7 @@ ExitApp 0
   ) -Label 'offline power recovery tests'
   foreach ($module in @(
     @{ Dir = (Join-Path $raycastRoot 'ocr'); Pattern = 'test_*.py'; Label = 'OCR offline behavior and host tests' },
-    @{ Dir = $rgbRoot; Pattern = 'test_protocols.py'; Label = 'RGB offline protocol tests' }
+    @{ Dir = $rgbRoot; Pattern = 'test_runtime.py'; Label = 'RGB offline runtime tests' }
     @{ Dir = (Join-Path $repoRoot 'tools\validation'); Pattern = 'test_*.py'; Label = 'clean snapshot isolation tests' }
   )) {
     Invoke-CheckedProcess -FilePath $pythonCommand.Source -Arguments @(

@@ -818,14 +818,16 @@ internal static class Program
             case "dry-run":
             {
                 double secs = double.TryParse(GetOption(args, "--seconds"), System.Globalization.CultureInfo.InvariantCulture, out double s) ? s : 3.0;
-                return svc.RunDryRun(secs);
+                string? backend = GetOption(args, "--backend");
+                return svc.RunDryRun(secs, backend);
             }
             case "lights-off":
                 return svc.RunLightsOff();
             case "ambient":
             {
                 double secs = double.TryParse(GetOption(args, "--seconds"), System.Globalization.CultureInfo.InvariantCulture, out double s) ? s : 0.0;
-                return svc.RunAmbient(secs);
+                string? backend = GetOption(args, "--backend");
+                return svc.RunAmbient(secs, backendOverride: backend);
             }
             default:
                 return UnknownCommand("rgb " + action);

@@ -13,6 +13,106 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $outDir = Join-Path $repoRoot 'out'
 $powerOutDir = Join-Path $outDir 'power-policy'
 $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
+$rgbPausedForPublish = $false
+$rgbTaskWasRunning = $false
+$rgbRoot = Join-Path $repoRoot 'tools\rgb'
+$rgbRuntimeScript = Join-Path $rgbRoot 'RgbRuntime.ps1'
+$rgbStopScript = Join-Path $rgbRoot 'Stop-Ambient.ps1'
+$rgbStartScript = Join-Path $rgbRoot 'Start-Ambient.ps1'
+
+function Suspend-ToolboxNativeRgbForPublish {
+    if (-not (Test-Path -LiteralPath $rgbRuntimeScript -PathType Leaf)) { return }
+    try {
+        . $rgbRuntimeScript
+    } catch {
+        return
+    }
+    $snap = $null
+    try {
+        $snap = Get-RgbProcessSnapshot -RgbRoot $rgbRoot
+    } catch {
+        return
+    }
+    $nativeProcs = @($snap.Processes | Where-Object {
+        $_.Name -in @('toolbox-bg.exe', 'toolbox-cli.exe') -and $_.Role -in @('ambient', 'once')
+    })
+    $taskRunning = $false
+    try {
+        $ownedTask = Get-RgbOwnedTask -RgbRoot $rgbRoot
+        $taskRunning = ($null -ne $ownedTask -and [string]$ownedTask.State -eq 'Running')
+    } catch {}
+    if ($nativeProcs.Count -eq 0 -and -not $taskRunning) { return }
+
+    Write-Host "  Pausing native RGB-Ambient before publishing to $outDir..." -ForegroundColor DarkYellow
+    $script:rgbTaskWasRunning = $taskRunning
+    $script:rgbPausedForPublish = $true
+    if (Test-Path -LiteralPath $rgbStopScript -PathType Leaf) {
+        & $rgbStopScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to pause native RGB-Ambient before publish (exit $LASTEXITCODE)"
+        }
+    }
+
+    $coreDll = Join-Path $outDir 'Toolbox.Core.dll'
+    $deadline = [DateTime]::UtcNow.AddSeconds(2.5)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $stillRunning = 0
+        try {
+            $postSnap = Get-RgbProcessSnapshot -RgbRoot $rgbRoot
+            $stillRunning = @($postSnap.Processes | Where-Object {
+                $_.Name -in @('toolbox-bg.exe', 'toolbox-cli.exe') -and $_.Role -in @('ambient', 'once')
+            }).Count
+        } catch {}
+        $dllFree = $true
+        if (Test-Path -LiteralPath $coreDll -PathType Leaf) {
+            $fs = $null
+            try {
+                $fs = [System.IO.File]::Open($coreDll, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            } catch {
+                $dllFree = $false
+            } finally {
+                if ($null -ne $fs) { $fs.Dispose() }
+            }
+        }
+        if ($stillRunning -eq 0 -and $dllFree) { break }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+function Resume-ToolboxNativeRgbAfterPublish {
+    if (-not $script:rgbPausedForPublish) { return }
+    $script:rgbPausedForPublish = $false
+    try {
+        if (-not (Test-Path -LiteralPath $rgbRuntimeScript -PathType Leaf)) { return }
+        . $rgbRuntimeScript
+        $running = $false
+        if ($script:rgbTaskWasRunning) {
+            try {
+                Start-ScheduledTask -TaskName 'RGB-Ambient' -TaskPath '\' -ErrorAction Stop
+                $deadline = [DateTime]::UtcNow.AddSeconds(2.0)
+                while ([DateTime]::UtcNow -lt $deadline) {
+                    $snap = Get-RgbProcessSnapshot -RgbRoot $rgbRoot
+                    if (@($snap.Processes | Where-Object { $_.Role -eq 'ambient' }).Count -gt 0) {
+                        $running = $true
+                        break
+                    }
+                    Start-Sleep -Milliseconds 150
+                }
+            } catch {}
+        }
+        if (-not $running -and (Test-Path -LiteralPath $rgbStartScript -PathType Leaf)) {
+            & $rgbStartScript | Out-Null
+            $running = ($LASTEXITCODE -eq 0)
+        }
+        if ($running) {
+            Write-Host "  Resumed native RGB-Ambient." -ForegroundColor DarkCyan
+        } else {
+            Write-Host "  Warning: native RGB-Ambient did not confirm running after publish." -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "  Warning: failed to resume native RGB-Ambient: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
 
 try {
 Write-Host "[1/4] Building Toolbox.sln ($Configuration)..." -ForegroundColor Cyan
@@ -39,6 +139,7 @@ if (-not $SkipTests) {
 Write-Host "[3/4] Publishing .NET 10 native tools to $outDir..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 New-Item -ItemType Directory -Path $powerOutDir -Force | Out-Null
+Suspend-ToolboxNativeRgbForPublish
 
 foreach ($proj in @(
     'src\ToolboxCli\ToolboxCli.csproj',
@@ -176,7 +277,9 @@ if ($LASTEXITCODE -ne 0) { throw "CursorSizeHost --self-test failed" }
 & (Join-Path $powerOutDir 'PowerPolicyHost.exe') --self-test
 if ($LASTEXITCODE -ne 0) { throw "PowerPolicyHost --self-test failed" }
 
+Resume-ToolboxNativeRgbAfterPublish
 Write-Host "Build and verification succeeded: $outDir" -ForegroundColor Green
 } finally {
+    Resume-ToolboxNativeRgbAfterPublish
     try { & $dotnet build-server shutdown 2>$null | Out-Null } catch {}
 }

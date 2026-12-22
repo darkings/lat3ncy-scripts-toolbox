@@ -127,12 +127,15 @@ public sealed class RgbAmbientService
         bool enabled = ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true);
         bool disabled = File.Exists(GetLightsDisabledFlagPath());
         bool writerBusy = IsWriterMutexHeld();
+        var cfg = RgbConfig.Load(_repoRoot);
         return JsonSerializer.Serialize(new
         {
             ok = true,
             enabled,
             lightsDisabled = disabled,
             writerBusy,
+            captureBackend = cfg.CaptureBackend,
+            wgcSupported = WgcScreenSampler.IsSupported(),
             configPath = _configPath,
             rgbRoot = _rgbRoot
         });
@@ -213,10 +216,10 @@ public sealed class RgbAmbientService
         return new RgbBenchResult(count, Math.Round(ms, 3), Math.Round(count * 1000.0 / ms, 1), last.R, last.G, last.B);
     }
 
-    public int RunDryRun(double seconds = 3.0)
+    public int RunDryRun(double seconds = 3.0, string? backendOverride = null)
     {
         var cfg = RgbConfig.Load(_repoRoot);
-        using var sampler = new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+        using var sampler = ScreenSamplerFactory.Create(cfg, backendOverride, strict: !string.IsNullOrWhiteSpace(backendOverride));
         RgbFloatColor? ema = null;
         var deadline = DateTime.UtcNow.AddSeconds(Math.Clamp(seconds, 0.5, 60.0));
         int frames = 0;
@@ -227,7 +230,7 @@ public sealed class RgbAmbientService
                 buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta);
             frames++;
             if (rgb.HasValue)
-                Console.WriteLine($"frame={frames} br={br:F1} rgb=({rgb.Value.R},{rgb.Value.G},{rgb.Value.B})");
+                Console.WriteLine($"backend={sampler.BackendName} frame={frames} br={br:F1} rgb=({rgb.Value.R},{rgb.Value.G},{rgb.Value.B})");
             Thread.Sleep(Math.Max(16, 1000 / cfg.FpsActive));
         }
         return 0;
@@ -250,7 +253,7 @@ public sealed class RgbAmbientService
         return 0;
     }
 
-    public int RunAmbient(double maxSeconds = 0.0, CancellationToken ct = default)
+    public int RunAmbient(double maxSeconds = 0.0, CancellationToken ct = default, string? backendOverride = null)
     {
         if (!ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true))
             return 0;
@@ -269,7 +272,7 @@ public sealed class RgbAmbientService
         using var shutdownCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var openRgb = new OpenRgbController(cfg);
         using var hi75 = new Hi75Controller(cfg);
-        using var sampler = new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+        using var sampler = ScreenSamplerFactory.Create(cfg, backendOverride);
 
         StartShutdownWatcher(shutdownCts);
 

@@ -200,7 +200,7 @@ public static partial class ConfigurationBridgeService
         ["rgb"] = new("rgb", "氛围灯", "tools/rgb/config.toml",
             "保存后需重启 Ambient 才生效。此页不启动 OpenRGB、不连接 HID、不改变灯光。",
             [
-                StrF("capture.backend", "抓屏后端", "mss", ["mss", "pil", "dxcam", "auto"]),
+                StrF("capture.backend", "抓屏后端", "bitblt", ["bitblt", "wgc", "auto", "mss", "pil", "dxcam"]),
                 IntF("capture.output_w", "采样宽度", 32, 1, 4096),
                 IntF("capture.output_h", "采样高度", 32, 1, 4096),
                 IntF("capture.monitor", "显示器编号（0 为虚拟桌面）", 1, 0, 64),

@@ -8,6 +8,7 @@ public readonly record struct RgbByteColor(byte R, byte G, byte B);
 public readonly record struct RgbFloatColor(double R, double G, double B);
 
 public sealed record RgbConfig(
+    string CaptureBackend,
     string CaptureRegion,
     int SampleStep,
     int FpsActive,
@@ -63,6 +64,7 @@ public sealed record RgbConfig(
         }
 
         return new RgbConfig(
+            CaptureBackend: doc.GetString("capture.backend", "bitblt").Trim().ToLowerInvariant(),
             CaptureRegion: doc.GetString("capture.region", "").Trim(),
             SampleStep: Math.Max(1, doc.GetInt("capture.sample_step", 8)),
             FpsActive: Math.Clamp(doc.GetInt("capture.fps_active", 12), 1, 60),

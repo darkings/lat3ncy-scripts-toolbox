@@ -2,7 +2,7 @@
 # OpenRGB 只复用系统服务已常驻的 SDK 6742，ambient 不会启动 OpenRGB.exe
 
 [capture]
-backend = "mss"        # mss | pil | dxcam | auto（auto: mss -> pil -> dxcam）
+backend = "bitblt"     # bitblt | wgc | auto（默认 bitblt 零开销无黄框；HDR / 独占全屏黑帧时改 wgc）
 output_w = 32            # 仅 pil / dxcam
 output_h = 32
 monitor = 1              # mss: 1=主屏；0=虚拟全桌面

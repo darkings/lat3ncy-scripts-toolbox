@@ -1589,6 +1589,31 @@ public sealed class ToolboxCoreTests : IDisposable
     }
 
     [Fact]
+    public void RgbCaptureBackend_ConfigRegionAndStatusJson()
+    {
+        string cfgFile = Path.Combine(_tempRoot, "rgb-backend.toml");
+        File.WriteAllText(cfgFile, "[capture]\nbackend = \"WGC\"\nregion = \"10,20,100,80\"\n");
+        var wgcCfg = RgbConfig.LoadFromFile(cfgFile);
+        Assert.Equal("wgc", wgcCfg.CaptureBackend);
+
+        File.WriteAllText(cfgFile, "[capture]\n");
+        var defaultCfg = RgbConfig.LoadFromFile(cfgFile);
+        Assert.Equal("bitblt", defaultCfg.CaptureBackend);
+
+        Assert.Equal((800, 450, 320, 180), ScreenSampler.ComputeRegion("", 1920, 1080));
+        Assert.Equal((0, 0, 1920, 1080), ScreenSampler.ComputeRegion("full", 1920, 1080));
+        Assert.Equal((10, 20, 100, 80), ScreenSampler.ComputeRegion("10,20,100,80", 1920, 1080));
+        Assert.Equal((0, 0, 200, 100), ScreenSampler.ComputeRegion("", 200, 100));
+        Assert.Equal((40, 10, 320, 180), ScreenSampler.ComputeRegion("bad", 400, 200));
+
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        var svc = new RgbAmbientService(realRepo);
+        using var statusDoc = JsonDocument.Parse(svc.GetStatusJson());
+        Assert.Equal("bitblt", statusDoc.RootElement.GetProperty("captureBackend").GetString());
+        Assert.True(statusDoc.RootElement.GetProperty("wgcSupported").ValueKind is JsonValueKind.True or JsonValueKind.False);
+    }
+
+    [Fact]
     public async Task ToolboxRpc_ConcurrentCallsAndNewRoutes()
     {
         string repo = Path.Combine(_tempRoot, "rpc-concurrent-repo");

@@ -9,14 +9,7 @@
   "exclude": [
     "**/__pycache__",
     ".worktrees",
-    "tools/rgb/lib",
-    "tools/rgb/lib_hid",
     "tools/rgb/build",
-    "tools/rgb/dist",
-    "tools/rgb/hi75_data"
-  ],
-  "extraPaths": [
-    "tools/rgb/lib",
-    "tools/rgb/lib_hid"
+    "tools/rgb/dist"
   ]
 }

@@ -2,11 +2,18 @@ using System.Runtime.InteropServices;
 
 namespace Lat3ncyToolbox.Core.Rgb;
 
+public interface IScreenSampler : IDisposable
+{
+    string BackendName { get; }
+    int PixelCount { get; }
+    (byte[] Rgb24, int PixelCount) Grab();
+}
+
 /// <summary>
 /// Zero-allocation Win32 GDI BitBlt screen sampler reusing a fixed region buffer.
 /// Default region is the centered 320x180 area of the primary monitor with stride 8 (~40x23 pixels).
 /// </summary>
-public sealed class ScreenSampler : IDisposable
+public sealed class ScreenSampler : IScreenSampler
 {
     private const int Srccopy = 0x00CC0020;
     private const int SmCxScreen = 0;
@@ -30,22 +37,18 @@ public sealed class ScreenSampler : IDisposable
     private IntPtr _oldBitmap;
     private bool _disposed;
 
+    public string BackendName => "bitblt";
     public int PixelCount => _outW * _outH;
 
-    public ScreenSampler(string region = "", int sampleStep = 8)
+    public static (int X, int Y, int Width, int Height) ComputeRegion(string region, int screenWidth, int screenHeight)
     {
-        _step = Math.Max(1, sampleStep);
-        int sw = Math.Max(1, GetSystemMetrics(SmCxScreen));
-        int sh = Math.Max(1, GetSystemMetrics(SmCyScreen));
+        int sw = Math.Max(1, screenWidth);
+        int sh = Math.Max(1, screenHeight);
 
         if (region.Equals("full", StringComparison.OrdinalIgnoreCase))
-        {
-            _x = 0;
-            _y = 0;
-            _width = sw;
-            _height = sh;
-        }
-        else if (!string.IsNullOrWhiteSpace(region))
+            return (0, 0, sw, sh);
+
+        if (!string.IsNullOrWhiteSpace(region))
         {
             string[] parts = region.Split(',', StringSplitOptions.TrimEntries);
             if (parts.Length == 4
@@ -55,26 +58,25 @@ public sealed class ScreenSampler : IDisposable
                 && int.TryParse(parts[3], out int rh)
                 && rw > 0 && rh > 0)
             {
-                _x = rx;
-                _y = ry;
-                _width = rw;
-                _height = rh;
-            }
-            else
-            {
-                _width = Math.Min(320, sw);
-                _height = Math.Min(180, sh);
-                _x = (sw - _width) / 2;
-                _y = (sh - _height) / 2;
+                int x = Math.Clamp(rx, 0, sw - 1);
+                int y = Math.Clamp(ry, 0, sh - 1);
+                int w = Math.Clamp(rw, 1, sw - x);
+                int h = Math.Clamp(rh, 1, sh - y);
+                return (x, y, w, h);
             }
         }
-        else
-        {
-            _width = Math.Min(320, sw);
-            _height = Math.Min(180, sh);
-            _x = (sw - _width) / 2;
-            _y = (sh - _height) / 2;
-        }
+
+        int dw = Math.Min(320, sw);
+        int dh = Math.Min(180, sh);
+        return ((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+    }
+
+    public ScreenSampler(string region = "", int sampleStep = 8)
+    {
+        _step = Math.Max(1, sampleStep);
+        int sw = Math.Max(1, GetSystemMetrics(SmCxScreen));
+        int sh = Math.Max(1, GetSystemMetrics(SmCyScreen));
+        (_x, _y, _width, _height) = ComputeRegion(region, sw, sh);
 
         _outW = Math.Max(1, (_width + _step - 1) / _step);
         _outH = Math.Max(1, (_height + _step - 1) / _step);

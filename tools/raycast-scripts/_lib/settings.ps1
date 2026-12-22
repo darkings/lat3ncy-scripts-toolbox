@@ -1,6 +1,6 @@
 # Fixed, read-only entry policy and shared script options. No Python dependency, commands or secret values.
 $script:RaycastCommands=@('screenshot','record-screen','screenshot-ocr','screenshot-translate','next-wallpaper','toggle-rgb','switch-scene','connect-rdp')
-$script:RaycastMaintenance=@('restart-autohotkey','reload-ime-hud','diagnose-ime-hud-anchor','fix-rdp-clipboard-prompt')
+$script:RaycastMaintenance=@('restart-autohotkey','reload-ime-hud','deploy-toolbox','diagnose-ime-hud-anchor','fix-rdp-clipboard-prompt')
 # Choice keys keep their defaults here and in configuration_schema.py in sync.
 $script:RaycastChoices=@{
     'notify.mode'=@('success','failure','silent')

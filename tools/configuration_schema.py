@@ -28,6 +28,7 @@ MODULES = {
         field('commands.connect_rdp', '连接 RDP', True, help='从本地 resources/rdp/profiles.toml 启动配置的远程桌面主机。'),
         field('maintenance.restart_autohotkey', '重启工具箱', True, help='允许从 Raycast 手动重启 AHK/HUD；保存此项不会重启。'),
         field('maintenance.reload_ime_hud', '重建界面与定位器', True, help='需同时启用“重启工具箱”；保存此项不会编译或停止进程。'),
+        field('maintenance.deploy_toolbox', '一键构建并上线', True, help='运行 Build-Toolbox.ps1 -DeployWinUi；仅电源组件哈希变化时才弹一次 UAC。'),
         field('maintenance.diagnose_ime_hud_anchor', '诊断光标定位', True, help='默认只读；命令的 Restart 参数仍是单独的显式操作。'),
         field('maintenance.fix_rdp_clipboard_prompt', '远程桌面剪贴板修复入口', True, help='仅控制命令是否可用，不修改系统策略或触发提权。'),
         field('notify.mode', '成功提示方式', 'success', choices=['success', 'failure', 'silent'],

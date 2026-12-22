@@ -16,6 +16,8 @@
 
 上一优先项已完成：根目录 `.NET 10` 统一方案（`Toolbox.sln`：`Toolbox.Core`、`toolbox-cli.exe`、`toolbox-bg.exe`、`CursorSizeHost.exe`、`PowerPolicyHost.exe`）、WinUI Settings 全页面进程内去 Python 化、截图 watcher 原生切管、以及**情景配置**（办公 / 演示 / 游戏一键切换，保留 CapsLock 基础键、冲突检查与一键恢复）。
 
+已完成架构加固与核心扩展：TOML/凭据/PowerPolicyHost 解耦与加固、Watchdog 互斥对齐、AI SSE 流式动作与自定义 `[ai_prompts]`、鉴权冷却与无损长文分段、原生 RDP 档案服务与 WinUI 管理卡片、情景引擎 2.0 自动切换、Current-User SID Named Pipe RPC 服务端、`Toolbox.Core.Tests` 迁移至 xUnit（NuGet），以及零 UAC 增量部署与 Raycast `fullOutput` 一键上线。
+
 ## 后续扩展
 
 | 顺序 | 方向 | 计划内容 | 完成标准 |

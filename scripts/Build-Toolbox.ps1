@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $outDir = Join-Path $repoRoot 'out'
 $powerOutDir = Join-Path $outDir 'power-policy'
@@ -18,9 +19,20 @@ Write-Host "[1/4] Building Toolbox.sln ($Configuration)..." -ForegroundColor Cya
 & $dotnet build (Join-Path $repoRoot 'Toolbox.sln') -c $Configuration -nr:false -p:UseSharedCompilation=false
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)" }
 
+function Set-ToolboxMediumIntegrity {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    # Guard against inherited Low Mandatory Label (IL=0x1000) on the repo checkout,
+    # which blocks HKCU\Personalize writes, DPAPI vault writes, UIPI broadcasts, and vstest testhost.
+    try {
+        & icacls.exe $Path /setintegritylevel '(OI)(CI)M' /T /C /Q 2>$null | Out-Null
+    } catch {}
+}
+
 if (-not $SkipTests) {
     Write-Host "[2/4] Running Toolbox.Core.Tests..." -ForegroundColor Cyan
-    & $dotnet run --project (Join-Path $repoRoot 'tests\Toolbox.Core.Tests\Toolbox.Core.Tests.csproj') -c $Configuration --no-build
+    Set-ToolboxMediumIntegrity -Path (Join-Path $repoRoot 'tests\Toolbox.Core.Tests\bin')
+    & $dotnet test (Join-Path $repoRoot 'tests\Toolbox.Core.Tests\Toolbox.Core.Tests.csproj') -c $Configuration -p:Platform=x64 --no-build --nologo
     if ($LASTEXITCODE -ne 0) { throw "Toolbox.Core.Tests failed (exit $LASTEXITCODE)" }
 }
 
@@ -37,17 +49,34 @@ foreach ($proj in @(
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $proj" }
 }
 
+foreach ($stale in @('Toolbox.Core.dll', 'Toolbox.Core.pdb')) {
+    $stalePath = Join-Path $powerOutDir $stale
+    if (Test-Path -LiteralPath $stalePath -PathType Leaf) {
+        Remove-Item -LiteralPath $stalePath -Force -ErrorAction SilentlyContinue
+    }
+}
 & $dotnet publish (Join-Path $repoRoot 'src\PowerPolicyHost\PowerPolicyHost.csproj') -c $Configuration -o $powerOutDir --no-self-contained -nr:false -p:UseSharedCompilation=false
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for PowerPolicyHost" }
 
-function Set-ToolboxMediumIntegrity {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    # Guard against inherited Low Mandatory Label (IL=0x1000) on the repo checkout,
-    # which blocks HKCU\Personalize writes, DPAPI vault writes, and UIPI broadcasts.
-    try {
-        & icacls.exe $Path /setintegritylevel '(OI)(CI)M' /T /C /Q 2>$null | Out-Null
-    } catch {}
+function Test-PowerPolicyStagingSynced {
+    param([string]$BuildDir, [string]$StageDir)
+    if (-not (Test-Path -LiteralPath (Join-Path $StageDir 'PowerPolicyHost.exe') -PathType Leaf)) {
+        return $false
+    }
+    $srcFiles = @(Get-ChildItem -LiteralPath $BuildDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.json') })
+    if ($srcFiles.Count -eq 0) { return $false }
+    $srcNames = @($srcFiles | ForEach-Object { $_.Name.ToLowerInvariant() })
+    foreach ($sf in $srcFiles) {
+        $dst = Join-Path $StageDir $sf.Name
+        if (-not (Test-Path -LiteralPath $dst -PathType Leaf)) { return $false }
+        if ((Get-FileHash -LiteralPath $sf.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash) {
+            return $false
+        }
+    }
+    foreach ($df in @(Get-ChildItem -LiteralPath $StageDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.dll' })) {
+        if ($df.Name.ToLowerInvariant() -notin $srcNames) { return $false }
+    }
+    return $true
 }
 
 if ($IncludeWinUi -or $DeployWinUi) {
@@ -64,6 +93,25 @@ if ($DeployWinUi) {
     $deployScript = Join-Path $repoRoot 'tools\startup\Deploy-Toolbox.ps1'
     & $winPs -NoProfile -ExecutionPolicy Bypass -File $deployScript
     if ($LASTEXITCODE -ne 0) { throw "Deploy-Toolbox.ps1 failed (exit $LASTEXITCODE)" }
+
+    $stageDir = Join-Path $env:ProgramFiles 'Lat3ncyToolbox\PowerPolicy'
+    if (Test-Path -LiteralPath (Join-Path $stageDir 'PowerPolicyHost.exe') -PathType Leaf) {
+        if (-not (Test-PowerPolicyStagingSynced -BuildDir $powerOutDir -StageDir $stageDir)) {
+            Write-Host "[3d/4] PowerPolicyHost changed; syncing %ProgramFiles% (on-demand UAC)..." -ForegroundColor Yellow
+            $installScript = Join-Path $repoRoot 'scripts\Install-Toolbox.ps1'
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                & $installScript -InstallElevatedPowerPolicy -SyncPowerPolicyOnly
+                if ($LASTEXITCODE -ne 0) { throw "Install-Toolbox.ps1 -SyncPowerPolicyOnly failed (exit $LASTEXITCODE)" }
+            } else {
+                $syncProc = Start-Process -FilePath $winPs -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
+                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $installScript + '"'),
+                    '-InstallElevatedPowerPolicy', '-SyncPowerPolicyOnly'
+                )
+                if ($syncProc.ExitCode -ne 0) { throw "Elevated PowerPolicyHost sync failed (exit $($syncProc.ExitCode))" }
+            }
+        }
+    }
 }
 
 Write-Host "[4/4] Normalizing integrity labels and running native self-tests..." -ForegroundColor Cyan

@@ -78,6 +78,7 @@ public static partial class ConfigurationBridgeService
                 BoolF("commands.connect_rdp", "连接 RDP", true, "从本地 resources/rdp/profiles.toml 启动配置的远程桌面主机。"),
                 BoolF("maintenance.restart_autohotkey", "重启工具箱", true, "允许从 Raycast 手动重启 AHK/HUD；保存此项不会重启。"),
                 BoolF("maintenance.reload_ime_hud", "重建界面与定位器", true, "需同时启用“重启工具箱”；保存此项不会编译或停止进程。"),
+                BoolF("maintenance.deploy_toolbox", "一键构建并上线", true, "运行 Build-Toolbox.ps1 -DeployWinUi；仅电源组件哈希变化时才弹一次 UAC。"),
                 BoolF("maintenance.diagnose_ime_hud_anchor", "诊断光标定位", true, "默认只读；命令的 Restart 参数仍是单独的显式操作。"),
                 BoolF("maintenance.fix_rdp_clipboard_prompt", "远程桌面剪贴板修复入口", true, "仅控制命令是否可用，不修改系统策略或触发提权。"),
                 StrF("notify.mode", "成功提示方式", "success", ["success", "failure", "silent"], "成功：成功与失败都提示；仅失败：只在失败时提示；静默：不弹系统通知。"),

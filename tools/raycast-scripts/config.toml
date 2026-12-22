@@ -16,6 +16,7 @@ connect_rdp = true
 [maintenance]
 restart_autohotkey = true
 reload_ime_hud = true
+deploy_toolbox = true
 diagnose_ime_hud_anchor = true
 fix_rdp_clipboard_prompt = true
 

@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.SystemInfra;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -25,6 +28,7 @@ internal sealed class MaintenanceSettingsForm
     readonly TextBlock _record = new() { Text = "记录：—" };
     readonly Button _cancelButton = new() { Content = "取消当前阶段", HorizontalAlignment = HorizontalAlignment.Left };
     readonly Button _recordButton = new() { Content = "查看失败记录", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
+    readonly Button _deployButton = new() { Content = "一键构建并上线", HorizontalAlignment = HorizontalAlignment.Left };
     bool _busy, _centerBusy, _centerCancellable;
     string _report = "", _recordId = "", _failureText = "";
     static readonly Dictionary<string, string> Labels = new() { ["power"] = "电源管理", ["theme"] = "主题切换计划", ["rgb"] = "氛围灯" };
@@ -41,7 +45,8 @@ internal sealed class MaintenanceSettingsForm
         centerPanel.Children.Add(SettingsUi.Hint("维护任务中心显示构建、验证、部署与恢复的当前阶段和结果。取消只在部署前的可安全阶段提供。"));
         centerPanel.Children.Add(_stage); centerPanel.Children.Add(_result); centerPanel.Children.Add(_record);
         var centerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        centerActions.Children.Add(_cancelButton); centerActions.Children.Add(_recordButton);
+        _deployButton.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        centerActions.Children.Add(_deployButton); centerActions.Children.Add(_cancelButton); centerActions.Children.Add(_recordButton);
         centerPanel.Children.Add(centerActions);
         content.Children.Add(centerPanel);
         content.Children.Add(SettingsUi.Hint("离线检查核对配置、依赖元数据与临时目录可写性，不联网、不加载模型、不读取日志或捕获内容。"));
@@ -51,8 +56,10 @@ internal sealed class MaintenanceSettingsForm
         Root = new Expander { Header = "维护操作", Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(_diagnose, "运行完整离线环境检查");
         AutomationProperties.SetName(_copy, "复制脱敏离线检查摘要");
+        AutomationProperties.SetName(_deployButton, "一键构建并上线工具箱");
         AutomationProperties.SetName(_cancelButton, "取消当前可安全阶段的维护任务");
         AutomationProperties.SetName(_recordButton, "查看维护失败记录");
+        _deployButton.Click += (_, _) => LaunchBuildAndDeploy();
         _cancelButton.Click += async (_, _) => await CancelAsync();
         _recordButton.Click += (_, _) => Feedback("失败记录：" + (_recordId.Length > 0 ? _recordId : "—") +
             (_failureText.Length > 0 ? "；" + FailureText(_failureText) : ""), InfoBarSeverity.Informational);
@@ -80,6 +87,35 @@ internal sealed class MaintenanceSettingsForm
     {
         _cancelButton.IsEnabled = !_centerBusy && !_lifetime.IsCancellationRequested && _centerCancellable;
         _recordButton.IsEnabled = !_centerBusy && _recordId.Length > 0;
+    }
+    void LaunchBuildAndDeploy()
+    {
+        try
+        {
+            string? repo = RepoLocator.FindRepositoryRoot();
+            string script = repo != null ? Path.Combine(repo, "scripts", "Build-Toolbox.ps1") : "";
+            if (repo == null || !File.Exists(script))
+            {
+                Feedback("未找到 Build-Toolbox.ps1。", InfoBarSeverity.Warning);
+                return;
+            }
+            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+            var psi = new ProcessStartInfo
+            {
+                FileName = ps,
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File {ProcessIdentity.QuoteCommandLineArg(script)} -DeployWinUi",
+                WorkingDirectory = repo,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            Process.Start(psi);
+            try { ToastService.Show("工具箱上线已启动", "正在后台构建并按需同步组件，完成后自动重载。"); } catch { }
+            Feedback("已启动后台构建与上线（完成后将自动重载；仅电源组件变化时才弹一次 UAC）。", InfoBarSeverity.Informational);
+        }
+        catch (Exception ex)
+        {
+            Feedback("无法启动构建部署：" + ex.Message, InfoBarSeverity.Error);
+        }
     }
     async Task RefreshCenterAsync()
     {

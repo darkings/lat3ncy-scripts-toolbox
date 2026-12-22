@@ -1,0 +1,989 @@
+using System.Text;
+using System.Text.Json;
+using Lat3ncyToolbox.Core.Audio;
+using Lat3ncyToolbox.Core.Capture;
+using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Ops;
+using Lat3ncyToolbox.Core.SystemInfra;
+using Lat3ncyToolbox.Core.Theme;
+using Lat3ncyToolbox.Core.Translate;
+using Lat3ncyToolbox.CursorSizeHost;
+using Xunit;
+
+namespace Lat3ncyToolbox.Core.Tests;
+
+public sealed class ToolboxCoreTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public ToolboxCoreTests()
+    {
+        string tempBase = RepoLocator.FindRepositoryRoot() is { } repo
+            ? Path.Combine(repo, ".tmp")
+            : Path.GetTempPath();
+        _tempRoot = Path.Combine(tempBase, $"lat3ncy-xunit-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_tempRoot, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void RepoLocator_CanonicalizationAndHashStability()
+    {
+        string h1 = RepoLocator.ComputeRepoHashHex(@"C:\Projects\My Tools\");
+        string h2 = RepoLocator.ComputeRepoHashHex(@"c:\projects\my tools");
+        Assert.Equal(h1, h2);
+        Assert.Equal(16, h1.Length);
+    }
+
+    [Fact]
+    public void AtomicFile_WriteReadBoundedAndSizeLimit()
+    {
+        string f = Path.Combine(_tempRoot, "atomic.txt");
+        AtomicFile.WriteTextAtomic(f, "你好 Toolbox");
+        Assert.Equal("你好 Toolbox", AtomicFile.ReadTextBounded(f));
+        Assert.Throws<InvalidDataException>(() => AtomicFile.ReadBytesBounded(f, 4));
+    }
+
+    [Fact]
+    public void TomlDocumentStore_PreservesCommentsBomAndLiteralPaths()
+    {
+        string sample = "# header\r\n[caffeine]\r\ncoffee_dir = \"%LOCALAPPDATA%\\coffee\" # inline note\r\n[wake]\r\ndisable_devices = true\r\nkeep = [\"*键盘*\", \"*Mouse*\"]\r\n";
+        byte[] utf8Bom = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(sample)];
+        var doc = TomlDocumentStore.Parse(utf8Bom, literalBackslashStrings: true);
+        Assert.Equal(@"%LOCALAPPDATA%\coffee", doc.GetString("caffeine.coffee_dir"));
+        Assert.True(doc.GetBool("wake.disable_devices"));
+        Assert.Equal(2, doc.GetStringArray("wake.keep").Length);
+
+        byte[] updated = TomlDocumentStore.RenderUpdates(utf8Bom, new Dictionary<string, object>
+        {
+            ["wake.disable_devices"] = false,
+            ["wake.disable_timers"] = true
+        }, literalBackslashStrings: true);
+
+        Assert.True(updated[0] == 0xEF && updated[1] == 0xBB && updated[2] == 0xBF);
+        string text = Encoding.UTF8.GetString(updated, 3, updated.Length - 3);
+        Assert.Contains("# inline note", text);
+        var doc2 = TomlDocumentStore.Parse(updated, literalBackslashStrings: true);
+        Assert.False(doc2.GetBool("wake.disable_devices"));
+        Assert.True(doc2.GetBool("wake.disable_timers"));
+    }
+
+    [Fact]
+    public void ControlsStore_CanonicalizesAmpersandAndForwardsUnknownKeys()
+    {
+        Assert.Equal("~CapsLock & s", ControlsStore.CanonicalizeBinding("~CapsLock&s"));
+        Assert.Equal("~CapsLock & Esc", ControlsStore.CanonicalizeBinding("  ~CapsLock   &   Escape "));
+        Assert.Throws<ArgumentException>(() => ControlsStore.CanonicalizeBinding("~CapsLock & ^s"));
+
+        string fakeRepo = Path.Combine(_tempRoot, "repo-controls");
+        Directory.CreateDirectory(fakeRepo);
+        AtomicFile.WriteTextAtomic(ControlsStore.GetControlsPath(fakeRepo),
+            "{\"version\":1,\"module_audio_enabled\":false,\"future_unknown_key\":true}");
+        Assert.False(ControlsStore.IsModuleEnabled(fakeRepo, "audio"));
+        Assert.True(ControlsStore.IsModuleEnabled(fakeRepo, "theme"));
+    }
+
+    [Fact]
+    public void CredentialStore_DpapiEncryptDecryptRoundtrip()
+    {
+        string vault = Path.Combine(_tempRoot, "creds.dpapi");
+        CredentialStore.SetSecret("tencent.secret_key", "s3cr3t-value-测试", vault);
+        byte[] cipher = File.ReadAllBytes(vault);
+        Assert.DoesNotContain("s3cr3t-value", Encoding.UTF8.GetString(cipher));
+        Assert.Equal("s3cr3t-value-测试", CredentialStore.ResolveSecret("tencent.secret_key", null, vault));
+    }
+
+    [Fact]
+    public void SunScheduleCalculator_OfflineNoaaMathShanghai()
+    {
+        var tz = TimeZoneInfo.CreateCustomTimeZone("CST", TimeSpan.FromHours(8), "CST", "CST");
+        var res = SunScheduleCalculator.ComputeNoaaLocal(new DateOnly(2026, 6, 21), 31.2304, 121.4737, tz);
+        Assert.NotNull(res);
+        Assert.InRange(res!.Value.Sunrise.Hour, 4, 5);
+        Assert.InRange(res.Value.Sunset.Hour, 18, 19);
+    }
+
+    [Fact]
+    public void CursorSchemeService_PreservesThemeEncodings()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var roles = new Dictionary<string, string> { ["Arrow"] = @"C:\Cursors\arrow.cur" };
+
+        foreach (var (name, enc, withBom) in new (string, Encoding, bool)[]
+        {
+            ("utf16", new UnicodeEncoding(false, true), true),
+            ("utf8bom", new UTF8Encoding(true), true),
+            ("ansi", Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage), false)
+        })
+        {
+            string file = Path.Combine(_tempRoot, $"{name}.theme");
+            string content = "[Theme]\r\nDisplayName=中文主题\r\n[Control Panel\\Cursors]\r\nArrow=old.cur\r\nDefaultValue=Old\r\n";
+            byte[] pre = withBom ? enc.GetPreamble() : [];
+            byte[] body = enc.GetBytes(content);
+            File.WriteAllBytes(file, [.. pre, .. body]);
+
+            Assert.True(CursorSchemeService.SyncThemeFileCursors(file, roles, "Cursor Concept 3 Light"), $"{name} sync failed");
+            byte[] after = File.ReadAllBytes(file);
+            var (detEnc, detPre) = CursorSchemeService.DetectThemeEncoding(after);
+            Assert.Equal(pre.Length, detPre);
+            string decoded = detEnc.GetString(after, detPre, after.Length - detPre);
+            Assert.Contains("DisplayName=中文主题", decoded);
+            Assert.Contains(@"Arrow=C:\Cursors\arrow.cur", decoded);
+        }
+    }
+
+    [Fact]
+    public void CaptureService_TemplateSanitizationAndAtomicUniqueCopy()
+    {
+        string rendered = CaptureService.RenderDestinationName("{mode}-{name}-bad:name*", CaptureMode.Screenshot, @"C:\src\shot.png");
+        Assert.EndsWith(".png", rendered);
+        Assert.DoesNotContain(":", rendered);
+        Assert.DoesNotContain("*", rendered);
+
+        string src = Path.Combine(_tempRoot, "shot.png");
+        File.WriteAllText(src, "png-bytes");
+        string dstDir = Path.Combine(_tempRoot, "extra");
+        string p1 = CaptureService.CopyToExtraDirectoryAtomic(src, dstDir, "fixed", CaptureMode.Screenshot);
+        string p2 = CaptureService.CopyToExtraDirectoryAtomic(src, dstDir, "fixed", CaptureMode.Screenshot);
+        Assert.NotEqual(p1, p2);
+        Assert.True(File.Exists(p1) && File.Exists(p2));
+    }
+
+    [Fact]
+    public async Task TranslationEngine_DirectionIdentityAndDisabledGate()
+    {
+        string fakeRepo = Path.Combine(_tempRoot, "repo-tr");
+        Directory.CreateDirectory(fakeRepo);
+        var engine = new TranslationEngine(fakeRepo);
+
+        var (s1, t1) = TranslationEngine.ResolveDirection("你好世界", "auto", "auto");
+        Assert.Equal(("zh", "en"), (s1, t1));
+
+        var (s2, t2) = TranslationEngine.ResolveDirection("Hello World", "auto", "auto");
+        Assert.Equal(("en", "zh"), (s2, t2));
+
+        var sameLang = await engine.TranslateAsync("Hello World", "en", "en");
+        Assert.True(sameLang.Ok);
+        Assert.Equal("identity", sameLang.Engine);
+        Assert.Equal("Hello World", sameLang.Text);
+
+        var digits = await engine.TranslateAsync("12345-67890");
+        Assert.True(digits.Ok);
+        Assert.Equal("identity", digits.Engine);
+    }
+
+    [Fact]
+    public void WatchdogService_HeartbeatFreshnessAndPidReuseDetection()
+    {
+        string fakeRepo = Path.Combine(_tempRoot, "repo-wd");
+        Directory.CreateDirectory(fakeRepo);
+        var wd = new WatchdogService(fakeRepo);
+        string hb = Path.Combine(_tempRoot, "pp-status.json");
+
+        long myFt = ProcessIdentity.GetCurrentProcessCreationFileTime();
+        AtomicFile.WriteTextAtomic(hb, JsonSerializer.Serialize(new
+        {
+            version = 2,
+            pid = Environment.ProcessId,
+            creationFileTimeUtc = myFt,
+            updatedUtc = DateTimeOffset.UtcNow.ToString("O")
+        }));
+        Assert.Equal("running", wd.CheckPowerPolicyHeartbeat(hb).State);
+
+        AtomicFile.WriteTextAtomic(hb, JsonSerializer.Serialize(new
+        {
+            version = 2,
+            pid = Environment.ProcessId,
+            creationFileTimeUtc = myFt + 12345,
+            updatedUtc = DateTimeOffset.UtcNow.ToString("O")
+        }));
+        Assert.Equal("pid_reused", wd.CheckPowerPolicyHeartbeat(hb).Detail);
+    }
+
+    [Fact]
+    public void WatchdogService_MutexNamesMatchAhkFnv1aContract_AndDetectActiveMutexes()
+    {
+        const string sampleRepo = @"C:\Users\Example\Projects\lat3ncy-scripts-toolbox";
+        string expectedHash = RepoLocator.ComputeFnv1a32(sampleRepo).ToString("x8");
+        string actualHash = RepoLocator.ComputeInstanceHashHex(sampleRepo + "\\");
+        Assert.Equal(8, actualHash.Length);
+        Assert.Equal(expectedHash, actualHash);
+
+        string fakeRepo = Path.Combine(_tempRoot, "wd-mutex-repo-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(fakeRepo);
+        var wd = new WatchdogService(fakeRepo);
+        Assert.StartsWith(@"Local\Lat3ncyToolboxInstance-", wd.AhkInstanceMutexName);
+        Assert.EndsWith("-Deployment", wd.DeployLeaseMutexName);
+        Assert.False(wd.IsAhkRunning());
+        Assert.False(wd.IsDeployLeaseHeld());
+
+        using (var ahkMutex = new Mutex(false, wd.AhkInstanceMutexName))
+        {
+            Assert.True(wd.IsAhkRunning());
+            GC.KeepAlive(ahkMutex);
+        }
+        Assert.False(wd.IsAhkRunning());
+
+        // Hold deploy lease on a dedicated background thread so WaitOne(0) on test thread sees it locked.
+        using var heldEvent = new ManualResetEventSlim(false);
+        using var releaseEvent = new ManualResetEventSlim(false);
+        var holder = new Thread(() =>
+        {
+            using var deployMutex = new Mutex(true, wd.DeployLeaseMutexName, out bool created);
+            if (created)
+            {
+                heldEvent.Set();
+                releaseEvent.Wait(TimeSpan.FromSeconds(5));
+                deployMutex.ReleaseMutex();
+            }
+            else
+            {
+                heldEvent.Set();
+            }
+        });
+        holder.Start();
+        try
+        {
+            Assert.True(heldEvent.Wait(TimeSpan.FromSeconds(5)));
+            Assert.True(wd.IsDeployLeaseHeld());
+        }
+        finally
+        {
+            releaseEvent.Set();
+            holder.Join(TimeSpan.FromSeconds(5));
+        }
+        Assert.False(wd.IsDeployLeaseHeld());
+    }
+
+    [Fact]
+    public void AudioSwitcherService_KeywordAndExclusionMatching()
+    {
+        var devices = new[]
+        {
+            new AudioDeviceInfo("1", "耳机 (Jie's AirPods Hands-Free AG Audio)", false, 1),
+            new AudioDeviceInfo("2", "耳机 (Jie's AirPods 立体声)", false, 1),
+            new AudioDeviceInfo("3", "G27Q2 (NVIDIA High Definition Audio)", true, 1)
+        };
+        var hit = AudioSwitcherService.FindMatch(devices, ["AirPods"], ["Hands-Free"]);
+        Assert.Equal("2", hit?.Id);
+    }
+
+    [Fact]
+    public void ShakeDetector_TriggersOnShakeAndRejectsLinearFlick()
+    {
+        var d = new ShakeDetector();
+        bool linearTriggered = false;
+        for (int i = 0; i < 20; i++)
+            if (d.ObserveDelta(25, 2, i * 16L, false, false)) linearTriggered = true;
+        Assert.False(linearTriggered);
+
+        d.Reset();
+        bool shakeTriggered = false;
+        for (int i = 0; i < 24; i++)
+        {
+            double dx = (i % 4 < 2) ? 45.0 : -45.0;
+            if (d.ObserveDelta(dx, 2.0, 1000 + i * 18L, false, false)) { shakeTriggered = true; break; }
+        }
+        Assert.True(shakeTriggered);
+    }
+
+    [Fact]
+    public void ProcessIdentity_QuoteCommandLineArgHandlesTrailingBackslashAndQuotes()
+    {
+        string q = ProcessIdentity.QuoteCommandLineArg(@"C:\My Dir\");
+        Assert.Equal("\"C:\\My Dir\\\\\"", q);
+    }
+
+    [Fact]
+    public void MaintenanceCenterService_SnapshotNormalizationAndCancelGating()
+    {
+        string repo = Path.Combine(_tempRoot, "maint-repo");
+        string stateDir = Path.Combine(repo, ".toolbox-state");
+        Directory.CreateDirectory(stateDir);
+        var idle = MaintenanceCenterService.GetState(repo);
+        Assert.Equal("idle", idle.Stage);
+        Assert.False(idle.Cancellable);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => MaintenanceCenterService.RequestCancelJson(repo));
+        Assert.Equal("stage_not_cancellable", ex.Message);
+
+        File.WriteAllText(Path.Combine(stateDir, "maintenance-progress.json"),
+            "{\"Version\":1,\"Stage\":\"build\",\"Result\":\"running\",\"UpdatedUtc\":\"2026-12-18T00:00:00Z\",\"Failure\":\"build_failed\"}");
+        var running = MaintenanceCenterService.GetState(repo);
+        Assert.Equal("build", running.Stage);
+        Assert.True(running.Cancellable);
+        Assert.Equal("build_failed", running.Failure);
+
+        string cancelJson = MaintenanceCenterService.RequestCancelJson(repo);
+        Assert.Contains("\"cancelled_stage\":\"build\"", cancelJson);
+        Assert.True(File.Exists(Path.Combine(stateDir, "maintenance-cancel.flag")));
+    }
+
+    [Fact]
+    public void CaptureActivityService_ReceiptSnapshotAndRecordingState()
+    {
+        string repo = Path.Combine(_tempRoot, "cap-repo");
+        string stateDir = Path.Combine(repo, ".toolbox-state");
+        Directory.CreateDirectory(stateDir);
+        string img = Path.Combine(repo, "shot.png");
+        File.WriteAllBytes(img, [0x89, 0x50, 0x4E, 0x47]);
+        var now = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+        string tok = "0123456789abcdef0123456789abcdef";
+        File.WriteAllText(Path.Combine(stateDir, "capture-screenshot.json"),
+            $"{{\"version\":1,\"id\":\"{tok}\",\"mode\":\"Screenshot\",\"deadlineUtc\":\"2026-12-18T10:05:00Z\"}}");
+        File.WriteAllText(Path.Combine(stateDir, "capture-result-screenshot.json"),
+            JsonSerializer.Serialize(new
+            {
+                version = 1, id = tok, mode = "Screenshot", state = "completed", reason = "none",
+                clipboard = "success", extra_copy = "off", updated_utc = "2026-12-18T09:59:55Z", file_path = img
+            }));
+        string snap = CaptureActivityService.GetSnapshotJson(repo, now);
+        Assert.Contains("\"state\":\"completed\"", snap);
+        Assert.Contains("\"has_file\":true", snap);
+        Assert.DoesNotContain("shot.png", snap);
+        Assert.Equal("idle", CaptureActivityService.GetRecordingState(repo, now));
+    }
+
+    [Fact]
+    public void CredentialsBridgeService_SavesToDpapiClearsTomlAndValidatesPairs()
+    {
+        string repo = Path.Combine(_tempRoot, "cred-repo");
+        string cfgDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(cfgDir);
+        string cfgPath = Path.Combine(cfgDir, "config.toml");
+        string vault = Path.Combine(repo, "vault.dpapi");
+        File.WriteAllText(cfgPath, "# keep\n[tencent]\nsecret_id = \"\"\nsecret_key = \"\"\nprefer_config_credentials = false\n");
+
+        using var snapDoc = JsonDocument.Parse(CredentialsBridgeService.GetSnapshotJson(repo, vault));
+        string rev = snapDoc.RootElement.GetProperty("revision").GetString()!;
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            CredentialsBridgeService.ApplyRequestJson(repo, new { provider = "tencent", revision = rev, changes = new { secret_id = "ONLY_ID" } }, vault));
+        Assert.Equal("invalid_credentials_pair", ex.Message);
+
+        using var savedDoc = JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo,
+            new { provider = "tencent", revision = rev, changes = new { secret_id = "ID_1", secret_key = "KEY_2" } }, vault));
+        var fields = savedDoc.RootElement.GetProperty("providers")[0].GetProperty("fields");
+        Assert.Equal("dpapi", fields[0].GetProperty("source").GetString());
+        string afterToml = File.ReadAllText(cfgPath);
+        Assert.DoesNotContain("ID_1", afterToml);
+        Assert.DoesNotContain("KEY_2", afterToml);
+        Assert.Contains("# keep", afterToml);
+
+        string rev2 = savedDoc.RootElement.GetProperty("revision").GetString()!;
+        using var clearedDoc = JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo,
+            new { provider = "tencent", revision = rev2, clear = true }, vault));
+        Assert.Empty(CredentialStore.LoadAll(vault));
+    }
+
+    [Fact]
+    public void ReloadCoordinatorService_SubmitsBlocksBusyAndReconcilesCompleted()
+    {
+        string repo = Path.Combine(_tempRoot, "reload-repo");
+        string stateDir = Path.Combine(repo, ".toolbox-state");
+        string themeDir = Path.Combine(repo, "tools", "theme-scheduler");
+        Directory.CreateDirectory(stateDir);
+        Directory.CreateDirectory(themeDir);
+        byte[] cfgBytes = Encoding.UTF8.GetBytes("[schedule]\n");
+        File.WriteAllBytes(Path.Combine(themeDir, "config.toml"), cfgBytes);
+        string cfgRev = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cfgBytes)).ToLowerInvariant();
+        File.WriteAllText(Path.Combine(stateDir, "reload-pending.json"), $"{{\"theme\":\"{cfgRev}\"}}");
+
+        using var reqDoc = JsonDocument.Parse(ReloadCoordinatorService.ApplyRequestJson(repo, new { action = "reload" }));
+        string reqId = reqDoc.RootElement.GetProperty("id").GetString()!;
+        Assert.Equal(32, reqId.Length);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            ReloadCoordinatorService.ApplyRequestJson(repo, new { action = "reload" }));
+        Assert.Equal("reload_busy", ex.Message);
+
+        File.WriteAllText(Path.Combine(stateDir, "reload-result.json"),
+            $"{{\"id\":\"{reqId}\",\"status\":\"completed\",\"completed\":\"theme\",\"failed\":\"\"}}");
+        using var snapAfter = JsonDocument.Parse(ReloadCoordinatorService.GetSnapshotJson(repo));
+        Assert.Equal(0, snapAfter.RootElement.GetProperty("pending").GetArrayLength());
+    }
+
+    [Fact]
+    public void PreferencesBridgeService_SaveSparseSectionResetAndRevisionConflict()
+    {
+        string repo = Path.Combine(_tempRoot, "prefs-repo");
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "translate"));
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "tts"));
+        File.WriteAllText(Path.Combine(repo, "tools", "translate", "config.toml"), "engine = \"tencent\"\ntarget_language = \"auto\"\n");
+        File.WriteAllText(Path.Combine(repo, "tools", "tts", "config.toml"), "engine = \"auto\"\nrate = \"+0%\"\n");
+
+        using var snap = JsonDocument.Parse(PreferencesBridgeService.GetSnapshotJson(repo));
+        string rev = snap.RootElement.GetProperty("revision").GetString()!;
+        string baseRev = snap.RootElement.GetProperty("base_revision").GetString()!;
+
+        using var saved = JsonDocument.Parse(PreferencesBridgeService.ApplyRequestJson(repo, new
+        {
+            revision = rev,
+            changes = new { translate = new { target_language = "en" }, tts = new { rate = "+5%" } }
+        }));
+        Assert.Equal("en", saved.RootElement.GetProperty("values").GetProperty("translate").GetProperty("target_language").GetString());
+        string rev2 = saved.RootElement.GetProperty("revision").GetString()!;
+
+        using var reset = JsonDocument.Parse(PreferencesBridgeService.ApplyRequestJson(repo, new
+        {
+            revision = rev2,
+            changes = new { },
+            reset_section = "translate",
+            base_revision = baseRev
+        }));
+        Assert.Equal("auto", reset.RootElement.GetProperty("values").GetProperty("translate").GetProperty("target_language").GetString());
+        Assert.Equal("+5%", reset.RootElement.GetProperty("values").GetProperty("tts").GetProperty("rate").GetString());
+    }
+
+    [Fact]
+    public void ControlsBridgeService_ParsesShortcutsDetectsConflictsAndSavesAtomically()
+    {
+        string repo = Path.Combine(_tempRoot, "ctrl-repo");
+        Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+
+        using var snap = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+        string rev = snap.RootElement.GetProperty("revision").GetString()!;
+        Assert.True(snap.RootElement.GetProperty("values").GetProperty("module_theme_enabled").GetBoolean());
+
+        using var saved = JsonDocument.Parse(ControlsBridgeService.ApplyRequestJson(repo, new
+        {
+            revision = rev,
+            changes = new { module_theme_enabled = false }
+        }));
+        Assert.False(saved.RootElement.GetProperty("values").GetProperty("module_theme_enabled").GetBoolean());
+
+        string rev2 = saved.RootElement.GetProperty("revision").GetString()!;
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            ControlsBridgeService.ApplyRequestJson(repo, new
+            {
+                revision = rev2,
+                changes = new { binding_TranslateSelectedText = "~CapsLock & s" }
+            }));
+        Assert.Equal("hotkey_conflict_SpeakSelectedText_TranslateSelectedText", ex.Message);
+    }
+
+    [Fact]
+    public void ConfigurationBridgeService_ValidatesWritesTomlAndMarksReloadPending()
+    {
+        string repo = Path.Combine(_tempRoot, "cfg-repo");
+        string themeDir = Path.Combine(repo, "tools", "theme-scheduler");
+        Directory.CreateDirectory(themeDir);
+        File.WriteAllText(Path.Combine(themeDir, "config.toml"), "# header\n[schedule]\nfixed_light_time = \"07:00\"\n");
+
+        using var snap = JsonDocument.Parse(ConfigurationBridgeService.GetSnapshotJson(repo, "theme"));
+        string rev = snap.RootElement.GetProperty("revision").GetString()!;
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            ConfigurationBridgeService.ApplyRequestJson(repo, "theme", new
+            {
+                revision = rev,
+                changes = new Dictionary<string, object> { ["schedule.fixed_light_time"] = "25:99" }
+            }));
+        Assert.Equal("invalid_schedule.fixed_light_time", ex.Message);
+
+        using var saved = JsonDocument.Parse(ConfigurationBridgeService.ApplyRequestJson(repo, "theme", new
+        {
+            revision = rev,
+            changes = new Dictionary<string, object> { ["schedule.fixed_light_time"] = "08:15" }
+        }));
+        Assert.Contains("08:15", File.ReadAllText(Path.Combine(themeDir, "config.toml")));
+        using var reloadSnap = JsonDocument.Parse(ReloadCoordinatorService.GetSnapshotJson(repo));
+        Assert.Equal(1, reloadSnap.RootElement.GetProperty("pending").GetArrayLength());
+    }
+
+    [Fact]
+    public void SettingsSearchCatalogService_AndStatusBridgeServiceContracts()
+    {
+        using var cat = JsonDocument.Parse(SettingsSearchCatalogService.GetCatalogJson());
+        Assert.Equal("ok", cat.RootElement.GetProperty("status").GetString());
+        Assert.True(cat.RootElement.GetProperty("items").GetArrayLength() >= 100);
+
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        using var st = JsonDocument.Parse(StatusBridgeService.GetStatusJson(realRepo, Environment.ProcessId));
+        Assert.Equal("ok", st.RootElement.GetProperty("status").GetString());
+        Assert.Equal(5, st.RootElement.GetProperty("components").GetArrayLength());
+        Assert.Equal(40, st.RootElement.GetProperty("commit").GetString()!.Length);
+    }
+
+    [Fact]
+    public async Task CaptureService_SessionCorrelatedWatchWritesReceipt()
+    {
+        string repo = Path.Combine(_tempRoot, "cap-watch-repo");
+        string watchDir = Path.Combine(repo, "watch");
+        string extraDir = Path.Combine(repo, "extra");
+        string stateDir = Path.Combine(repo, ".toolbox-state");
+        Directory.CreateDirectory(watchDir);
+        Directory.CreateDirectory(stateDir);
+        string tok = "fedcba9876543210fedcba9876543210";
+        var started = DateTimeOffset.UtcNow;
+        var deadline = started.AddSeconds(10);
+        File.WriteAllText(Path.Combine(stateDir, "capture-screenshot.json"),
+            JsonSerializer.Serialize(new
+            {
+                version = 1,
+                id = tok,
+                mode = "Screenshot",
+                startedUtc = started.ToString("O"),
+                deadlineUtc = deadline.ToString("O"),
+                options = new
+                {
+                    CopyToClipboard = false,
+                    ExtraDirectory = extraDir,
+                    NameTemplate = "{mode}-{guid8}",
+                    AfterAction = "none"
+                }
+            }));
+
+        var svc = new CaptureService(repo);
+        var watchTask = svc.WatchAndProcessAsync(CaptureMode.Screenshot, watchDir, sessionId: tok);
+        await Task.Delay(150);
+        File.WriteAllBytes(Path.Combine(watchDir, "shot.png"), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]);
+        var outcome = await watchTask;
+        Assert.Equal("completed", outcome.State);
+        Assert.Equal("success", outcome.ExtraCopy);
+        Assert.False(string.IsNullOrEmpty(outcome.ExtraPath));
+
+        string snap = CaptureActivityService.GetSnapshotJson(repo);
+        Assert.Contains("\"state\":\"completed\"", snap);
+        Assert.Contains("\"has_file\":true", snap);
+    }
+
+    [Fact]
+    public void SceneProfileService_AppliesScenesPreservesCapsLockAndRestores()
+    {
+        string repo = Path.Combine(_tempRoot, "scene-repo");
+        Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+
+        using var before = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+        Assert.True(before.RootElement.GetProperty("values").GetProperty("feature_FindMouse_enabled").GetBoolean());
+
+        using var gaming = JsonDocument.Parse(SceneProfileService.ApplySceneJson(repo, "gaming"));
+        Assert.Equal("gaming", gaming.RootElement.GetProperty("active").GetString());
+        Assert.True(gaming.RootElement.GetProperty("can_restore").GetBoolean());
+
+        using var afterGaming = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+        var gv = afterGaming.RootElement.GetProperty("values");
+        Assert.False(gv.GetProperty("feature_FindMouse_enabled").GetBoolean());
+        Assert.True(gv.GetProperty("feature_CapsLockIme_enabled").GetBoolean());
+        Assert.True(gv.GetProperty("feature_AudioSwitcher_enabled").GetBoolean());
+
+        SceneProfileService.ApplySceneJson(repo, "presentation");
+        using var restored = JsonDocument.Parse(SceneProfileService.RestoreJson(repo));
+        Assert.Equal("", restored.RootElement.GetProperty("active").GetString());
+        Assert.False(restored.RootElement.GetProperty("can_restore").GetBoolean());
+
+        using var afterRestore = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(repo));
+        Assert.True(afterRestore.RootElement.GetProperty("values").GetProperty("feature_FindMouse_enabled").GetBoolean());
+    }
+
+    [Fact]
+    public void TranslationHistoryService_OptInBoundedDeduplicatesAndExportsMarkdown()
+    {
+        string store = Path.Combine(_tempRoot, "trans-hist.json");
+        Assert.False(TranslationHistoryService.IsEnabled(store));
+        Assert.False(TranslationHistoryService.TryRecord("hello", "你好", store));
+
+        TranslationHistoryService.SetEnabled(true, store);
+        Assert.True(TranslationHistoryService.TryRecord("hello", "你好", store));
+        Assert.True(TranslationHistoryService.TryRecord("hello", "你好", store));
+        Assert.Single(TranslationHistoryService.Load(store).Entries);
+
+        string exportDir = Path.Combine(_tempRoot, "md-export");
+        string mdPath = TranslationHistoryService.ExportMarkdownFile("hello", "你好", exportDir);
+        Assert.True(File.Exists(mdPath));
+        string md = File.ReadAllText(mdPath);
+        Assert.Contains("## 原文", md);
+        Assert.Contains("hello", md);
+        Assert.Contains("## 译文", md);
+        Assert.Contains("你好", md);
+
+        TranslationHistoryService.Clear(store);
+        Assert.Empty(TranslationHistoryService.Load(store).Entries);
+    }
+
+    [Fact]
+    public void CredentialsBridgeService_OpenAiDpapiRoundtrip()
+    {
+        string repo = Path.Combine(_tempRoot, "openai-cred-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        File.WriteAllText(Path.Combine(transDir, "config.toml"), "[openai]\nbase_url = \"\"\nmodel = \"translategemma\"\n");
+        string vault = Path.Combine(_tempRoot, "openai.dpapi");
+
+        using var snap = JsonDocument.Parse(CredentialsBridgeService.GetSnapshotJson(repo, vault));
+        string rev = snap.RootElement.GetProperty("revision").GetString()!;
+        var providers = snap.RootElement.GetProperty("providers").EnumerateArray().ToArray();
+        Assert.Contains(providers, p => p.GetProperty("id").GetString() == "openai");
+
+        using var saved = JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo, new
+        {
+            provider = "openai",
+            revision = rev,
+            changes = new { api_key = "sk-test-12345" }
+        }, vault));
+        var openaiAfterSave = saved.RootElement.GetProperty("providers").EnumerateArray().Single(p => p.GetProperty("id").GetString() == "openai");
+        Assert.Equal("dpapi", openaiAfterSave.GetProperty("fields")[0].GetProperty("source").GetString());
+        Assert.DoesNotContain("sk-test-12345", File.ReadAllText(Path.Combine(transDir, "config.toml")));
+
+        string rev2 = saved.RootElement.GetProperty("revision").GetString()!;
+        using var cleared = JsonDocument.Parse(CredentialsBridgeService.ApplyRequestJson(repo, new
+        {
+            provider = "openai",
+            revision = rev2,
+            clear = true
+        }, vault));
+        Assert.DoesNotContain("openai.api_key", CredentialStore.LoadAll(vault).Keys);
+    }
+
+    [Fact]
+    public async Task TranslationEngine_RunPromptAndTestProviderFailClosedWhenUnconfigured()
+    {
+        string repo = Path.Combine(_tempRoot, "trans-probe-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        File.WriteAllText(Path.Combine(transDir, "config.toml"), "[openai]\nbase_url = \"\"\nmodel = \"translategemma\"\n");
+        string vault = Path.Combine(_tempRoot, "empty.dpapi");
+
+        var engine = new TranslationEngine(repo, vaultPathOverride: vault);
+        var (okPrompt, msgPrompt) = await engine.RunPromptActionAsync("hello world", "polish");
+        Assert.False(okPrompt);
+        Assert.Contains("openai.base_url", msgPrompt);
+
+        var (okAli, msgAli) = await engine.TestProviderAsync("aliyun");
+        Assert.False(okAli);
+        Assert.Contains("密钥", msgAli);
+    }
+
+    [Fact]
+    public void WatchdogService_FindAutoHotkeyV2ReturnsNullOrExistingExecutable()
+    {
+        string repo = RepoLocator.FindRepositoryRoot()!;
+        var wd = new WatchdogService(repo);
+        string? found = wd.FindAutoHotkeyV2();
+        Assert.True(found == null || File.Exists(found));
+    }
+
+    [Fact]
+    public void TomlDocumentStore_RoundTripsUnicodeSymbolsEscapesAndIsolatesArrayTables()
+    {
+        string raw = "[capture]\nname = \"截图+备份&a<b>c\"\nlegacy = \"\\u4E2D\\u6587\\U0001F600\"\n[[items]]\nname = \"should_not_leak\"\n[after]\nflag = true\n";
+        var doc = TomlDocumentStore.Parse(Encoding.UTF8.GetBytes(raw));
+        Assert.Equal("截图+备份&a<b>c", doc.GetString("capture.name"));
+        Assert.Equal("中文😀", doc.GetString("capture.legacy"));
+        Assert.DoesNotContain("items.name", doc.Entries.Keys);
+        Assert.True(doc.GetBool("after.flag"));
+
+        byte[] updated = TomlDocumentStore.RenderUpdates(Encoding.UTF8.GetBytes(raw), new Dictionary<string, object>
+        {
+            ["capture.name"] = "路径/中文+测试&1<2>3"
+        });
+        string rendered = Encoding.UTF8.GetString(updated);
+        Assert.Contains("name = \"路径/中文+测试&1<2>3\"", rendered);
+        var doc2 = TomlDocumentStore.Parse(updated);
+        Assert.Equal("路径/中文+测试&1<2>3", doc2.GetString("capture.name"));
+
+        Assert.Throws<ArgumentException>(() => TomlDocumentStore.SerializeValue("bad\"quote", literalBackslashStrings: true));
+    }
+
+    [Fact]
+    public async Task TranslationEngine_StrictlyHonorsFallbackFalseProjectIdAndEmptyChoices()
+    {
+        string repo = Path.Combine(_tempRoot, "trans-strict-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        string vault = Path.Combine(_tempRoot, "trans-strict.dpapi");
+        File.WriteAllText(Path.Combine(transDir, "config.toml"),
+            "engine = \"tencent\"\nfallback_without_credentials = false\nfallback_on_auth_error = false\ntimeout_s = 2\n[tencent]\nproject_id = 42\n[openai]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"test\"\n");
+
+        int calls = 0;
+        string lastBody = "";
+        var handler = new StubHttpHandler(req =>
+        {
+            calls++;
+            lastBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+            if (req.RequestUri!.AbsoluteUri.Contains("chat/completions"))
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"choices\":[]}", Encoding.UTF8, "application/json") };
+            if (req.RequestUri.AbsoluteUri.Contains("tmt.tencentcloudapi.com"))
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"Response\":{\"Error\":{\"Code\":\"AuthFailure.SignatureFailure\"}}}", Encoding.UTF8, "application/json")
+                };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("[[[\"fallback\"]]]", Encoding.UTF8, "application/json") };
+        });
+        using var http = new HttpClient(handler);
+        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: vault);
+
+        var missing = await engine.TranslateAsync("hello world", "en", "zh");
+        Assert.False(missing.Ok);
+        Assert.Equal("credentials_missing", missing.ErrorCode);
+        Assert.Equal(0, calls);
+
+        CredentialStore.SetSecret("tencent.secret_id", "id-test", vault);
+        CredentialStore.SetSecret("tencent.secret_key", "key-test", vault);
+        var authFail = await engine.TranslateAsync("hello world", "en", "zh");
+        Assert.False(authFail.Ok);
+        Assert.Equal("auth_failed", authFail.ErrorCode);
+        Assert.Equal(1, calls);
+        Assert.Contains("\"ProjectId\":42", lastBody);
+
+        var (aiOk, aiMsg) = await engine.RunPromptActionAsync("hello world", "polish");
+        Assert.False(aiOk);
+        Assert.Contains("InvalidOperationException", aiMsg);
+    }
+
+    [Fact]
+    public void PowerPolicyHost_LoadConfigParsesRepoSecondsKeysAndWakeKeep()
+    {
+        string repo = RepoLocator.FindRepositoryRoot()!;
+        string realCfg = Path.Combine(repo, "tools", "power-policy", "config.toml");
+        var cfg = Lat3ncyToolbox.PowerPolicyHost.Program.LoadConfig(realCfg);
+        Assert.Equal(600u, cfg.AcVideoSec);
+        Assert.Equal(600u, cfg.DcVideoSec);
+        Assert.Equal(1800u, cfg.DcStandbySec);
+        Assert.Equal(3600u, cfg.DcHibernateSec);
+        Assert.NotEmpty(cfg.WakeWhitelist);
+
+        string customCfg = Path.Combine(_tempRoot, "power-custom.toml");
+        File.WriteAllText(customCfg, "[general]\ninterval_seconds = 3\n[power]\nac_standby_seconds = 120\ndc_hibernate_seconds = 7200\n[wake]\nkeep = \"USB Receiver;TrackPoint\"\n");
+        var c = Lat3ncyToolbox.PowerPolicyHost.Program.LoadConfig(customCfg);
+        Assert.Equal(3, c.IntervalSeconds);
+        Assert.Equal(120u, c.AcStandbySec);
+        Assert.Equal(7200u, c.DcHibernateSec);
+        Assert.Equal(["USB Receiver", "TrackPoint"], c.WakeWhitelist);
+    }
+
+    [Fact]
+    public void SceneProfileService_IncrementalRestorePreservesUnrelatedUserEdits()
+    {
+        string fakeRepo = Path.Combine(_tempRoot, "scene-inc-repo");
+        Directory.CreateDirectory(Path.Combine(fakeRepo, "ahk"));
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(fakeRepo, "ahk", "shortcuts.ahk"));
+        string ctrlPath = ControlsStore.GetControlsPath(fakeRepo);
+        AtomicFile.WriteTextAtomic(ctrlPath, "{\"version\":1,\"module_rgb_enabled\":true,\"feature_ToggleHiddenFiles_enabled\":true}");
+
+        SceneProfileService.ApplySceneJson(fakeRepo, "presentation");
+
+        using (var snap = JsonDocument.Parse(ControlsBridgeService.GetSnapshotJson(fakeRepo)))
+        {
+            string rev = snap.RootElement.GetProperty("revision").GetString()!;
+            ControlsBridgeService.ApplyRequestJson(fakeRepo, new
+            {
+                revision = rev,
+                changes = new Dictionary<string, object> { ["feature_ToggleHiddenFiles_enabled"] = false }
+            });
+        }
+
+        SceneProfileService.RestoreJson(fakeRepo);
+        using var after = JsonDocument.Parse(AtomicFile.ReadTextBounded(ctrlPath));
+        Assert.True(after.RootElement.GetProperty("module_rgb_enabled").GetBoolean());
+        Assert.False(after.RootElement.GetProperty("feature_ToggleHiddenFiles_enabled").GetBoolean());
+    }
+
+    [Fact]
+    public void CredentialStore_CacheInvalidatesOnSetSecretAndSaveAll()
+    {
+        string vault = Path.Combine(_tempRoot, "cred-cache.dpapi");
+        CredentialStore.SetSecret("k1", "v1", vault);
+        Assert.Equal("v1", CredentialStore.ResolveSecret("k1", null, vault));
+        CredentialStore.SetSecret("k1", "v2", vault);
+        Assert.Equal("v2", CredentialStore.ResolveSecret("k1", null, vault));
+        CredentialStore.SaveAll(new Dictionary<string, string> { ["k1"] = "v3" }, vault);
+        Assert.Equal("v3", CredentialStore.ResolveSecret("k1", null, vault));
+    }
+
+    [Fact]
+    public async Task TranslationEngine_StreamPromptActionHandlesSseAndCustomAiPrompts()
+    {
+        string repo = Path.Combine(_tempRoot, "trans-sse-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        string vault = Path.Combine(_tempRoot, "trans-sse.dpapi");
+        File.WriteAllText(Path.Combine(transDir, "config.toml"),
+            "[openai]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"test\"\n[ai_prompts]\nsql = \"生成 SQL | Convert request to SQL.\"\npolish = \"定制润色 | Custom polish prompt\"\n");
+
+        string sentPayload = "";
+        var handler = new StubHttpHandler(req =>
+        {
+            sentPayload = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+            string sse =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"SELECT \"}}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{\"content\":\"1;\"}}]}\n\n" +
+                "data: [DONE]\n\n";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+            };
+        });
+        using var http = new HttpClient(handler);
+        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: vault);
+
+        var presets = engine.GetAiPromptPresets();
+        Assert.Contains(presets, p => p.Id == "sql" && p.Label == "生成 SQL");
+        Assert.Equal("定制润色", presets.Single(p => p.Id == "polish").Label);
+
+        var deltas = new List<string>();
+        var (ok, text) = await engine.StreamPromptActionAsync("one", "sql", d => deltas.Add(d));
+        Assert.True(ok);
+        Assert.Equal("SELECT 1;", text);
+        Assert.Equal(["SELECT ", "SELECT 1;"], deltas);
+        Assert.Contains("\"stream\":true", sentPayload);
+        Assert.Contains("Convert request to SQL.", sentPayload);
+    }
+
+    [Fact]
+    public async Task TranslationEngine_AuthCooldownSkipsPrimaryAndSetsFallbackFrom()
+    {
+        string repo = Path.Combine(_tempRoot, "trans-cooldown-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        string vault = Path.Combine(_tempRoot, "trans-cooldown.dpapi");
+        string cooldown = Path.Combine(_tempRoot, "trans-cooldown.json");
+        File.WriteAllText(Path.Combine(transDir, "config.toml"),
+            "engine = \"tencent\"\nfallback_without_credentials = true\nfallback_on_auth_error = true\ntimeout_s = 2\n");
+        CredentialStore.SetSecret("tencent.secret_id", "cd-id", vault);
+        CredentialStore.SetSecret("tencent.secret_key", "cd-key", vault);
+
+        int tencentCalls = 0;
+        int googleCalls = 0;
+        var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.AbsoluteUri.Contains("tmt.tencentcloudapi.com"))
+            {
+                tencentCalls++;
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"Response\":{\"Error\":{\"Code\":\"AuthFailure.SecretIdNotFound\"}}}", Encoding.UTF8, "application/json")
+                };
+            }
+            googleCalls++;
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("[[[\"你好世界\"]]]", Encoding.UTF8, "application/json")
+            };
+        });
+        using var http = new HttpClient(handler);
+        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: vault, cooldownPathOverride: cooldown);
+
+        var r1 = await engine.TranslateAsync("first cooldown sample " + Guid.NewGuid().ToString("N")[..6], "en", "zh");
+        Assert.True(r1.Ok);
+        Assert.Equal("google_gtx", r1.Engine);
+        Assert.Equal("tencent", r1.FallbackFrom);
+        Assert.Equal((1, 1), (tencentCalls, googleCalls));
+
+        var r2 = await engine.TranslateAsync("second cooldown sample " + Guid.NewGuid().ToString("N")[..6], "en", "zh");
+        Assert.True(r2.Ok);
+        Assert.Equal("google_gtx", r2.Engine);
+        Assert.Equal("tencent", r2.FallbackFrom);
+        Assert.Equal((1, 2), (tencentCalls, googleCalls));
+    }
+
+    [Fact]
+    public void TranslationEngine_SplitIntoSegmentsSplitsLongParagraphsLosslessly()
+    {
+        string full = new string('A', 1200) + ". \n\n" + new string('B', 1100) + "\n\n" + new string('C', 2000);
+        var segs = TranslationEngine.SplitIntoSegments(full, 1800);
+        Assert.True(segs.Count >= 4);
+        Assert.All(segs, s => Assert.True(s.Text.Length <= 1800));
+        string rejoined = string.Concat(segs.Select(s => s.Text + s.Separator));
+        Assert.Equal(full, rejoined);
+    }
+
+    [Fact]
+    public void RdpProfileService_SaveListDefaultDeleteAndTraversalRejection()
+    {
+        string repo = Path.Combine(_tempRoot, "rdp-repo");
+        Directory.CreateDirectory(RdpProfileService.GetRdpDirectory(repo));
+        File.WriteAllText(Path.Combine(RdpProfileService.GetRdpDirectory(repo), "office.rdp"), "full address:s:127.0.0.1\n");
+
+        RdpProfileService.SaveProfile(repo, "office", "office.rdp", "Office PC", fullscreen: true, setAsDefault: true);
+        RdpProfileService.SaveProfile(repo, "lab", "lab.rdp", "Lab Box", fullscreen: false, setAsDefault: false);
+
+        var (def, list) = RdpProfileService.LoadProfiles(repo);
+        Assert.Equal("office", def);
+        Assert.Equal(2, list.Count);
+        var (resolved, resolvedPath) = RdpProfileService.ResolveProfile(repo, null);
+        Assert.Equal("office", resolved.Name);
+        Assert.EndsWith("office.rdp", resolvedPath, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Throws<ArgumentException>(() => RdpProfileService.SaveProfile(repo, "../evil", "evil.rdp"));
+        Assert.Throws<InvalidOperationException>(() => RdpProfileService.SaveProfile(repo, "escape", "..\\..\\secret.rdp"));
+
+        Assert.True(RdpProfileService.DeleteProfile(repo, "office"));
+        var (defAfter, listAfter) = RdpProfileService.LoadProfiles(repo);
+        Assert.Equal("", defAfter);
+        Assert.Single(listAfter);
+        Assert.Equal("lab", listAfter[0].Name);
+    }
+
+    [Fact]
+    public void SceneProfileService_AutoTriggerRespectsManualOverrideAndNormalizesRules()
+    {
+        string repo = Path.Combine(_tempRoot, "scene-auto-repo");
+        Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+
+        SceneProfileService.SaveRules(repo, new SceneProfileService.SceneAutoRules(
+            AutoSwitchEnabled: true,
+            GamingProcesses: [" CS2.exe ", "cs2", "VALORANT"],
+            PresentationProcesses: ["POWERPNT.EXE"],
+            LinkAudioOnScene: false,
+            LinkThemeOnScene: false));
+
+        var rules = SceneProfileService.GetRules(repo);
+        Assert.True(rules.AutoSwitchEnabled);
+        Assert.Equal(2, rules.GamingProcesses.Length);
+        Assert.Contains("cs2", rules.GamingProcesses);
+
+        Assert.Equal(("apply", "gaming"), SceneProfileService.EvaluateAutoTrigger(repo, "cs2.exe"));
+
+        SceneProfileService.ApplySceneJson(repo, "gaming", autoTriggered: true);
+        Assert.Equal("none", SceneProfileService.EvaluateAutoTrigger(repo, "cs2").Action);
+        Assert.Equal("restore", SceneProfileService.EvaluateAutoTrigger(repo, "explorer").Action);
+
+        SceneProfileService.RestoreJson(repo);
+        SceneProfileService.ApplySceneJson(repo, "presentation", autoTriggered: false);
+        Assert.Equal("none", SceneProfileService.EvaluateAutoTrigger(repo, "cs2").Action);
+        Assert.Equal("none", SceneProfileService.EvaluateAutoTrigger(repo, "explorer").Action);
+    }
+
+    [Fact]
+    public void ToolboxRpc_NamedPipeRoundtrip()
+    {
+        string repo = Path.Combine(_tempRoot, "rpc-repo");
+        Directory.CreateDirectory(repo);
+        string pipeName = "Lat3ncyToolbox-RpcTest-" + Guid.NewGuid().ToString("N")[..12];
+        using var server = new ToolboxRpcServer(repo, pipeName);
+
+        var (okPing, pingJson) = ToolboxRpcClient.TryCall(repo, "ping", timeoutMs: 2000, pipeNameOverride: pipeName);
+        Assert.True(okPing && pingJson != null);
+        Assert.Contains("\"ok\":true", pingJson);
+
+        var (okScene, sceneJson) = ToolboxRpcClient.TryCall(repo, "scene-list", timeoutMs: 2000, pipeNameOverride: pipeName);
+        Assert.True(okScene && sceneJson != null);
+        Assert.Contains("\"gaming\"", sceneJson);
+
+        var (okRdp, rdpJson) = ToolboxRpcClient.TryCall(repo, "rdp-list", timeoutMs: 2000, pipeNameOverride: pipeName);
+        Assert.True(okRdp && rdpJson != null);
+        Assert.Contains("\"ok\":true", rdpJson);
+
+        var (okBad, badJson) = ToolboxRpcClient.TryCall(repo, "nonexistent", timeoutMs: 2000, pipeNameOverride: pipeName);
+        Assert.True(okBad && badJson != null);
+        Assert.Contains("unknown_command", badJson);
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request));
+    }
+}

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import toolbox_configuration as config
 
 COMMANDS = ('screenshot', 'record-screen', 'screenshot-ocr', 'screenshot-translate', 'next-wallpaper', 'toggle-rgb', 'switch-scene', 'connect-rdp')
-MAINTENANCE = ('restart-autohotkey', 'reload-ime-hud', 'diagnose-ime-hud-anchor', 'fix-rdp-clipboard-prompt')
+MAINTENANCE = ('restart-autohotkey', 'reload-ime-hud', 'deploy-toolbox', 'diagnose-ime-hud-anchor', 'fix-rdp-clipboard-prompt')
 NAMES = COMMANDS + MAINTENANCE
 FIELDS = {'general.enabled', 'notify.mode', 'diagnostics.scope',
           *('commands.' + x.replace('-', '_') for x in COMMANDS),

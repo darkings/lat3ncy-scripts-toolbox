@@ -26,103 +26,33 @@ trap {
 }
 
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$rdpDir = Join-Path $repoRoot 'resources\rdp'
-$profilesToml = Join-Path $rdpDir 'profiles.toml'
-
-function Read-RdpProfiles {
-  param([string]$TomlPath)
-  $result = @{
-    DefaultProfile = ''
-    Profiles       = @{}
-  }
-  if (-not (Test-Path -LiteralPath $TomlPath -PathType Leaf)) {
-    return $result
-  }
-  $currentProfile = $null
-  foreach ($rawLine in [System.IO.File]::ReadAllLines($TomlPath, [System.Text.Encoding]::UTF8)) {
-    $line = ($rawLine -replace '#.*$', '').Trim()
-    if (-not $line) { continue }
-    if ($line -match '^\[profiles\.([A-Za-z0-9_-]+)\]$') {
-      $currentProfile = $Matches[1].ToLowerInvariant()
-      if (-not $result.Profiles.ContainsKey($currentProfile)) {
-        $result.Profiles[$currentProfile] = @{
-          rdp_file                     = ''
-          title_match                  = $currentProfile
-          fullscreen                   = $true
-          clipboard_consent_timeout_ms = 2000
-        }
-      }
-      continue
-    }
-    if ($line -match '^\[') {
-      $currentProfile = $null
-      continue
-    }
-    if ($line -match '^([A-Za-z0-9_]+)\s*=\s*(.+)$') {
-      $key = $Matches[1].Trim()
-      $val = $Matches[2].Trim()
-      if ($val.Length -ge 2 -and (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'")))) {
-        $val = $val.Substring(1, $val.Length - 2)
-      }
-      if ($null -eq $currentProfile) {
-        if ($key -eq 'default_profile' -and $val) { $result.DefaultProfile = $val.ToLowerInvariant() }
-      } else {
-        $entry = $result.Profiles[$currentProfile]
-        switch ($key) {
-          'rdp_file'                     { $entry.rdp_file = $val }
-          'title_match'                  { $entry.title_match = $val }
-          'fullscreen'                   { $entry.fullscreen = ($val -eq 'true') }
-          'clipboard_consent_timeout_ms' {
-            $parsed = 2000
-            if ([int]::TryParse($val, [ref]$parsed) -and $parsed -ge 0) { $entry.clipboard_consent_timeout_ms = $parsed }
-          }
-        }
-      }
-    }
-  }
-  return $result
+$toolboxCli = Join-Path $repoRoot 'out\toolbox-cli.exe'
+if (-not (Test-Path -LiteralPath $toolboxCli -PathType Leaf)) {
+  throw "找不到原生 CLI：$toolboxCli，请先运行 Build-Toolbox.ps1。"
 }
 
-$cfg = Read-RdpProfiles -TomlPath $profilesToml
-$selectedKey = if ([string]::IsNullOrWhiteSpace($ProfileName)) { $cfg.DefaultProfile } else { $ProfileName.Trim().ToLowerInvariant() }
-if ([string]::IsNullOrWhiteSpace($selectedKey) -and $cfg.Profiles.Count -gt 0) {
-  $selectedKey = ($cfg.Profiles.Keys | Sort-Object | Select-Object -First 1)
-}
-if ([string]::IsNullOrWhiteSpace($selectedKey)) {
-  throw "未配置 RDP Profile，请在 $profilesToml 中添加 [profiles.<name>]"
-}
-if ($selectedKey -notmatch '^[a-z0-9_-]{1,64}$') {
-  throw "无效的 RDP Profile 名称: '$selectedKey'"
-}
-
-$profile = $null
-if ($cfg.Profiles.ContainsKey($selectedKey)) {
-  $profile = $cfg.Profiles[$selectedKey]
-} else {
-  $fallbackRdp = Join-Path $rdpDir ($selectedKey + '.rdp')
-  if (Test-Path -LiteralPath $fallbackRdp -PathType Leaf) {
-    $profile = @{
-      rdp_file                     = ($selectedKey + '.rdp')
-      title_match                  = $selectedKey
-      fullscreen                   = $true
-      clipboard_consent_timeout_ms = 2000
-    }
-  } else {
-    $available = ($cfg.Profiles.Keys | Sort-Object) -join ', '
-    throw "未找到 RDP Profile '$selectedKey'（可用: $available）"
+$resolveArgs = @('rdp', 'resolve')
+if (-not [string]::IsNullOrWhiteSpace($ProfileName)) {
+  $trimmedName = $ProfileName.Trim().ToLowerInvariant()
+  if ($trimmedName -notmatch '^[a-z0-9_-]{1,64}$') {
+    throw "无效的 RDP Profile 名称: '$trimmedName'"
   }
+  $resolveArgs += $trimmedName
 }
+$resolveArgs += @('--repo', $repoRoot)
 
-$rdpFile = if ([System.IO.Path]::IsPathRooted($profile.rdp_file)) {
-  $profile.rdp_file
-} else {
-  $candidate = Join-Path $rdpDir $profile.rdp_file
-  $fullRdpDir = [System.IO.Path]::GetFullPath($rdpDir).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
-  $fullCandidate = [System.IO.Path]::GetFullPath($candidate)
-  if (-not $fullCandidate.StartsWith($fullRdpDir + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "RDP 配置路径超出允许目录: '$($profile.rdp_file)'"
-  }
-  $fullCandidate
+$resolveOut = & $toolboxCli @resolveArgs 2>&1
+if ($LASTEXITCODE -ne 0) {
+  throw "解析 RDP Profile 失败: $($resolveOut -join ' ')"
+}
+$resolved = ($resolveOut -join "`n") | ConvertFrom-Json
+$selectedKey = [string]$resolved.name
+$rdpFile = [string]$resolved.full_path
+$profile = @{
+  rdp_file                     = [string]$resolved.rdp_file
+  title_match                  = [string]$resolved.title_match
+  fullscreen                   = [bool]$resolved.fullscreen
+  clipboard_consent_timeout_ms = [int]$resolved.clipboard_consent_timeout_ms
 }
 
 if (-not (Test-Path -LiteralPath $rdpFile -PathType Leaf)) {

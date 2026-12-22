@@ -51,6 +51,220 @@ public static partial class StatusBridgeService
     [GeneratedRegex(@"^AutoHotkey(?:32|64|UX)?\.exe$", RegexOptions.IgnoreCase)]
     private static partial Regex AhkExeRegex();
 
+    [GeneratedRegex(@"^([\w.-]+)==([^\s\\]+)", RegexOptions.Multiline)]
+    private static partial Regex LockPackageRegex();
+
+    public static string GetFullDiagnosticsJson(string repoRoot, int ownerPid = 0, DateTimeOffset? nowUtc = null)
+    {
+        string root = RepoLocator.CanonicalizePath(repoRoot);
+        DateTimeOffset now = (nowUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
+        bool tempWritable = CheckTempWritable();
+
+        var diagnostics = new object[]
+        {
+            InspectModuleDiagnostic(root, "translate", Path.Combine("tools", "translate"), tempWritable),
+            InspectModuleDiagnostic(root, "tts", Path.Combine("tools", "tts"), tempWritable),
+            InspectModuleDiagnostic(root, "ocr", Path.Combine("tools", "raycast-scripts", "ocr"), tempWritable)
+        };
+
+        string commit = ReadGitCommit(root);
+        string stamp = ReadSourceStamp(root);
+        _ = ownerPid;
+
+        return JsonSerializer.Serialize(new
+        {
+            version = 1,
+            status = "ok",
+            collected_utc = now.ToString("O"),
+            commit = CommitHexRegex().IsMatch(commit) ? commit : "",
+            source_stamp = StampHexRegex().IsMatch(stamp) ? stamp : "",
+            diagnostics
+        }, CompactJson);
+    }
+
+    private static object InspectModuleDiagnostic(string repoRoot, string id, string relDir, bool tempWritable)
+    {
+        string cfgPath = Path.Combine(repoRoot, relDir, "config.toml");
+        string configState = "default";
+        string engine = id switch { "ocr" => "system", "translate" => "tencent", _ => "auto" };
+
+        try
+        {
+            if (File.Exists(cfgPath))
+            {
+                var doc = TomlDocumentStore.LoadFile(cfgPath);
+                configState = "ok";
+                string rawEngine = doc.GetString(id == "ocr" ? "ocr" : "engine", engine).Trim().ToLowerInvariant();
+                if (id == "translate")
+                {
+                    rawEngine = rawEngine switch
+                    {
+                        "google" or "gtx" => "google_gtx",
+                        "ali" or "alibaba" or "alimt" or "aliyun_mt" => "aliyun",
+                        "tmt" or "qcloud" or "tencentcloud" or "tencent_mt" => "tencent",
+                        _ => rawEngine
+                    };
+                }
+                engine = rawEngine;
+
+                bool validEngine = id switch
+                {
+                    "ocr" => engine is "system" or "winrt" or "rapidocr" or "auto",
+                    "translate" => engine is "tencent" or "aliyun" or "google_gtx" or "mymemory" or "openai" or "ollama" or "llm",
+                    "tts" => engine is "auto" or "edge" or "winrt" or "sherpa",
+                    _ => true
+                };
+                if (!validEngine)
+                    configState = "invalid";
+            }
+        }
+        catch
+        {
+            configState = "invalid";
+        }
+
+        if (!tempWritable)
+        {
+            return new
+            {
+                id,
+                config_state = configState,
+                runtime_state = "attention",
+                runtime_reason = "temp_unwritable",
+                dependency_mismatches = 0
+            };
+        }
+
+        if (id == "translate")
+        {
+            return new
+            {
+                id,
+                config_state = configState,
+                runtime_state = "ok",
+                runtime_reason = "none",
+                dependency_mismatches = 0
+            };
+        }
+
+        if (id == "ocr" && engine is "system" or "winrt")
+        {
+            return new
+            {
+                id,
+                config_state = configState,
+                runtime_state = "not-applicable",
+                runtime_reason = "none",
+                dependency_mismatches = 0
+            };
+        }
+
+        int mismatches = CountLockMismatchesInVenv(repoRoot, relDir, id);
+        return new
+        {
+            id,
+            config_state = configState,
+            runtime_state = mismatches > 0 ? "attention" : "ok",
+            runtime_reason = mismatches > 0 ? "dependencies" : "none",
+            dependency_mismatches = mismatches
+        };
+    }
+
+    private static int CountLockMismatchesInVenv(string repoRoot, string relDir, string id)
+    {
+        try
+        {
+            string lockPath = Path.Combine(repoRoot, relDir, "requirements.lock");
+            if (!File.Exists(lockPath)) return 0;
+
+            var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in LockPackageRegex().Matches(AtomicFile.ReadTextBounded(lockPath, 512 * 1024)))
+                expected[NormalizeDistName(m.Groups[1].Value)] = m.Groups[2].Value;
+            if (expected.Count == 0) return 0;
+
+            string? sitePackages = FindSitePackages(repoRoot, relDir, id);
+            if (sitePackages == null || !Directory.Exists(sitePackages))
+                return expected.Count;
+
+            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string distDir in Directory.EnumerateDirectories(sitePackages, "*.dist-info"))
+            {
+                string metaPath = Path.Combine(distDir, "METADATA");
+                if (!File.Exists(metaPath)) continue;
+                string? name = null, ver = null;
+                foreach (string line in File.ReadLines(metaPath))
+                {
+                    if (line.Length == 0) break;
+                    if (name == null && line.StartsWith("Name:", StringComparison.OrdinalIgnoreCase))
+                        name = line[5..].Trim();
+                    else if (ver == null && line.StartsWith("Version:", StringComparison.OrdinalIgnoreCase))
+                        ver = line[8..].Trim();
+                    if (name != null && ver != null) break;
+                }
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(ver))
+                    installed[NormalizeDistName(name)] = ver;
+            }
+
+            int mismatches = 0;
+            foreach (var (pkg, expVer) in expected)
+            {
+                if (!installed.TryGetValue(pkg, out string? actVer) || !string.Equals(actVer, expVer, StringComparison.OrdinalIgnoreCase))
+                    mismatches++;
+            }
+            return mismatches;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static string? FindSitePackages(string repoRoot, string relDir, string id)
+    {
+        var candidates = new List<string>();
+        string modDir = Path.Combine(repoRoot, relDir);
+        if (id == "ocr")
+        {
+            candidates.Add(Path.Combine(modDir, ".venv314", "Lib", "site-packages"));
+            candidates.Add(Path.Combine(modDir, ".venv", "Lib", "site-packages"));
+        }
+        else if (id == "tts")
+        {
+            string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(localData))
+            {
+                string hash = RepoLocator.ComputeRepoHashHex(modDir, 16);
+                candidates.Add(Path.Combine(localData, "lat3ncy-toolbox", "tts-env", hash, "Lib", "site-packages"));
+                string profilesRoot = Path.Combine(localData, "lat3ncy-toolbox", "tts-env");
+                if (Directory.Exists(profilesRoot))
+                {
+                    foreach (string sub in Directory.EnumerateDirectories(profilesRoot))
+                        candidates.Add(Path.Combine(sub, "Lib", "site-packages"));
+                }
+            }
+            candidates.Add(Path.Combine(modDir, ".venv", "Lib", "site-packages"));
+        }
+        return candidates.FirstOrDefault(Directory.Exists);
+    }
+
+    private static string NormalizeDistName(string name) =>
+        name.Trim().ToLowerInvariant().Replace('_', '-').Replace('.', '-');
+
+    private static bool CheckTempWritable()
+    {
+        try
+        {
+            string probe = Path.Combine(Path.GetTempPath(), $"lat3ncy-probe-{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr OpenMutexW(uint dwDesiredAccess, bool bInheritHandle, string lpName);
 

@@ -64,6 +64,49 @@ internal static class Program
 
     private static int HandleAudio(string repo, string[] args)
     {
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        if (!noRpc && !args.Contains("--list"))
+        {
+            if (args.Contains("--get"))
+            {
+                var (ok, json) = ToolboxRpcClient.TryCall(repo, "audio-get", timeoutMs: 150);
+                if (ok && !string.IsNullOrWhiteSpace(json))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(json);
+                        if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                        {
+                            string name = doc.RootElement.TryGetProperty("current", out var curEl) ? curEl.GetString() ?? "" : "";
+                            Console.WriteLine(!string.IsNullOrEmpty(name) ? $"CURRENT|{name}" : "NO_DEFAULT");
+                            return 0;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                string rpcCmd = args.Contains("--ensure-headset") ? "audio-ensure-headset" : "audio-toggle";
+                var (ok, json) = ToolboxRpcClient.TryCallPayload(repo, new { cmd = rpcCmd }, connectTimeoutMs: 150, readTimeoutMs: 45000);
+                if (ok && !string.IsNullOrWhiteSpace(json))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(json);
+                        if (doc.RootElement.TryGetProperty("code", out var cEl) && cEl.ValueKind == JsonValueKind.String)
+                        {
+                            string code = cEl.GetString() ?? "";
+                            string detail = doc.RootElement.TryGetProperty("detail", out var dEl) ? dEl.GetString() ?? "" : "";
+                            Console.WriteLine($"{code}|{detail}");
+                            return doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True ? 0 : 1;
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
         var svc = new AudioSwitcherService(repo);
         if (args.Contains("--list"))
         {
@@ -199,7 +242,7 @@ internal static class Program
 
     private static async Task<int> HandleTranslateAsync(string repo, string[] args)
     {
-        var engine = new TranslationEngine(repo);
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
         string? text = GetOption(args, "--text");
         string? inputFile = GetOption(args, "--input-file");
         if (string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(inputFile) && File.Exists(inputFile))
@@ -210,13 +253,78 @@ internal static class Program
         string? src = GetOption(args, "--source") ?? GetOption(args, "--source-language");
         string? tgt = GetOption(args, "--target") ?? GetOption(args, "--target-language");
         string? outputFile = GetOption(args, "--output-file");
-        var outcome = await engine.TranslateAsync(text ?? "", src, tgt);
+        string? requestId = GetOption(args, "--request-id");
+        string? resumeFile = GetOption(args, "--resume-file");
+        string? traceFile = GetOption(args, "--trace-file");
+        _ = traceFile; // reserved for future route trace parity
+        _ = GetOption(args, "--config"); // accepted for CLI compatibility with translate.py
+
+        string effectiveText = text ?? "";
+        TranslationOutcome? outcome = null;
+
+        // Fast-path through resident Named Pipe RPC for short non-checkpointed requests.
+        if (!noRpc && string.IsNullOrWhiteSpace(resumeFile) && string.IsNullOrWhiteSpace(traceFile) && effectiveText.Length <= 1800)
+        {
+            var (connected, rpcJson) = ToolboxRpcClient.TryCallPayload(
+                repo,
+                new { cmd = "translate", text = effectiveText, source = src, target = tgt },
+                connectTimeoutMs: 150,
+                readTimeoutMs: 15000);
+            if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+            {
+                try
+                {
+                    var parsed = JsonSerializer.Deserialize<TranslationOutcome>(rpcJson);
+                    if (parsed != null && !string.IsNullOrWhiteSpace(parsed.Engine))
+                        outcome = parsed;
+                }
+                catch { }
+            }
+        }
+
+        if (outcome == null)
+        {
+            var engine = new TranslationEngine(repo);
+            outcome = !string.IsNullOrWhiteSpace(resumeFile) || !string.IsNullOrWhiteSpace(requestId) || effectiveText.Length > 1800
+                ? await engine.TranslateWithProgressAsync(effectiveText, src, tgt, resumeFile, outputFile, requestId)
+                : await engine.TranslateAsync(effectiveText, src, tgt);
+        }
+
         if (!string.IsNullOrWhiteSpace(outputFile))
         {
-            string protocol = outcome.Ok
-                ? $"status=ok\nengine={outcome.Engine}\nsource={outcome.SourceLang}\ntarget={outcome.TargetLang}\ncached={(outcome.Cached ? 1 : 0)}\nfallback={(string.IsNullOrEmpty(outcome.FallbackFrom) ? "none" : outcome.FallbackFrom)}\ntext={outcome.Text}\n"
-                : $"status=error\ncode={outcome.ErrorCode ?? "internal"}\nengine={outcome.Engine}\nmessage={outcome.ErrorMessage ?? "翻译失败"}\ndetail={outcome.ErrorMessage ?? ""}\n";
-            AtomicFile.WriteTextAtomic(outputFile, protocol);
+            var sb = new StringBuilder();
+            sb.Append("version=1\n");
+            if (!string.IsNullOrWhiteSpace(requestId))
+                sb.Append($"request_id={requestId}\n");
+
+            string status = outcome.Ok ? "ok" : (outcome.Partial ? "partial" : "error");
+            sb.Append($"status={status}\n");
+            sb.Append($"engine={outcome.Engine}\n");
+            if (!string.IsNullOrEmpty(outcome.FallbackFrom))
+            {
+                sb.Append($"preferred_engine={outcome.FallbackFrom}\n");
+                sb.Append($"fallback={outcome.FallbackFrom}\n");
+                sb.Append($"fallback_reason={outcome.FallbackReason ?? "network"}\n");
+            }
+            else
+            {
+                sb.Append("fallback=none\n");
+            }
+            sb.Append($"source={outcome.SourceLang}\n");
+            sb.Append($"target={outcome.TargetLang}\n");
+            sb.Append($"cached={(outcome.Cached ? 1 : 0)}\n");
+            sb.Append($"total={outcome.TotalSegments}\n");
+            sb.Append($"completed={outcome.CompletedSegments}\n");
+            sb.Append($"failed={outcome.FailedSegments}\n");
+            sb.Append($"resumed={outcome.ResumedSegments}\n");
+            if (!outcome.Ok)
+            {
+                sb.Append($"code={outcome.ErrorCode ?? "internal"}\n");
+                sb.Append($"message={outcome.ErrorMessage ?? "翻译失败"}\n");
+                sb.Append($"detail={outcome.ErrorMessage ?? ""}\n");
+            }
+            sb.Append($"text={outcome.Text}");
+            AtomicFile.WriteTextAtomic(outputFile, sb.ToString());
             return 0;
         }
         Console.WriteLine(JsonSerializer.Serialize(outcome));
@@ -312,19 +420,36 @@ internal static class Program
 
     private static int HandleScene(string repo, string[] args)
     {
-        string action = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
+        bool noRpc = args.Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        string action = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal))?.ToLowerInvariant() ?? "list";
         if (action == "list")
         {
+            if (!noRpc)
+            {
+                var (ok, json) = ToolboxRpcClient.TryCall(repo, "scene-list", timeoutMs: 150);
+                if (ok && !string.IsNullOrWhiteSpace(json)) { Console.WriteLine(json); return 0; }
+            }
             Console.WriteLine(SceneProfileService.GetSnapshotJson(repo));
             return 0;
         }
         if (action == "apply" && args.Length >= 2)
         {
-            Console.WriteLine(SceneProfileService.ApplySceneJson(repo, args[1]));
+            string target = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ElementAtOrDefault(1) ?? args[1];
+            if (!noRpc)
+            {
+                var (ok, json) = ToolboxRpcClient.TryCall(repo, "scene-apply", target, timeoutMs: 150);
+                if (ok && !string.IsNullOrWhiteSpace(json)) { Console.WriteLine(json); return 0; }
+            }
+            Console.WriteLine(SceneProfileService.ApplySceneJson(repo, target));
             return 0;
         }
         if (action == "restore")
         {
+            if (!noRpc)
+            {
+                var (ok, json) = ToolboxRpcClient.TryCall(repo, "scene-restore", timeoutMs: 150);
+                if (ok && !string.IsNullOrWhiteSpace(json)) { Console.WriteLine(json); return 0; }
+            }
             Console.WriteLine(SceneProfileService.RestoreJson(repo));
             return 0;
         }
@@ -338,6 +463,23 @@ internal static class Program
         {
             var (def, profiles) = RdpProfileService.LoadProfiles(repo);
             Console.WriteLine(JsonSerializer.Serialize(new { status = "ok", default_profile = def, profiles }));
+            return 0;
+        }
+        if (action == "resolve")
+        {
+            string? target = args.Length >= 2 && !args[1].StartsWith("--", StringComparison.Ordinal) ? args[1] : null;
+            var (profile, resolvedPath) = RdpProfileService.ResolveProfile(repo, target);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = "ok",
+                name = profile.Name,
+                rdp_file = profile.RdpFile,
+                full_path = resolvedPath,
+                title_match = profile.TitleMatch,
+                fullscreen = profile.Fullscreen,
+                clipboard_consent_timeout_ms = profile.ClipboardConsentTimeoutMs,
+                is_default = profile.IsDefault
+            }));
             return 0;
         }
         if (action == "connect")
@@ -383,6 +525,32 @@ internal static class Program
 
     private static int HandleStatus(string repo)
     {
+        bool noRpc = Environment.GetCommandLineArgs().Contains("--no-rpc", StringComparer.OrdinalIgnoreCase);
+        if (!noRpc)
+        {
+            var (connected, rpcJson) = ToolboxRpcClient.TryCall(repo, "status", timeoutMs: 150);
+            if (connected && !string.IsNullOrWhiteSpace(rpcJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(rpcJson);
+                    if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            repo,
+                            ahk = doc.RootElement.GetProperty("ahk").GetString(),
+                            deployLease = doc.RootElement.GetProperty("deployLease").GetBoolean(),
+                            powerPolicy = doc.RootElement.GetProperty("powerPolicy"),
+                            viaRpc = true
+                        }));
+                        return 0;
+                    }
+                }
+                catch { }
+            }
+        }
+
         var wd = new WatchdogService(repo);
         var pp = wd.CheckPowerPolicyHeartbeat();
         Console.WriteLine(JsonSerializer.Serialize(new

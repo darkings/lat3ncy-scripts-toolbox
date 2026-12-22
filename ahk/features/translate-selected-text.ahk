@@ -99,10 +99,6 @@ class TranslateSelectedText {
     }
 
     static PreferNativeCli(selected, retryOwner := 0) {
-        if IsObject(retryOwner)
-            return false
-        if (StrLen(selected) > 1800)
-            return false
         if (StrLower(this.ResolveScript()) != StrLower(this.RepoDir() "\tools\translate\translate.py"))
             return false
         return FileExist(this.ResolveNativeCli()) != ""
@@ -283,8 +279,11 @@ class TranslateSelectedText {
             if this.PreferNativeCli(selected, retryOwner) {
                 nativeCli := this.ResolveNativeCli()
                 cmd := '"' nativeCli '" translate --repo "' this.RepoDir() '" --input-file "' inputFile '" --output-file "' outputFile '"'
+                cmd .= ' --request-id ' requestId ' --resume-file "' resumeFile '" --trace-file "' outputFile '.trace"'
                 if RegExMatch(target, "^(auto|zh|en)$")
                     cmd .= ' --target-language ' target
+                if FileExist(configPath)
+                    cmd .= ' --config "' configPath '"'
             } else {
                 cmd := '"' pythonExe '" "' scriptPath '" --input-file "' inputFile '" --output-file "' outputFile '"'
                 cmd .= ' --request-id ' requestId ' --resume-file "' resumeFile '" --trace-file "' outputFile '.trace"'

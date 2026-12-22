@@ -979,6 +979,153 @@ public sealed class ToolboxCoreTests : IDisposable
         var (okBad, badJson) = ToolboxRpcClient.TryCall(repo, "nonexistent", timeoutMs: 2000, pipeNameOverride: pipeName);
         Assert.True(okBad && badJson != null);
         Assert.Contains("unknown_command", badJson);
+
+        var (okMissing, _) = ToolboxRpcClient.TryCall(repo, "ping", timeoutMs: 100, pipeNameOverride: pipeName + "-missing");
+        Assert.False(okMissing);
+
+        var (okStatus, statusJson) = ToolboxRpcClient.TryCall(repo, "status", timeoutMs: 2000, pipeNameOverride: pipeName);
+        Assert.True(okStatus && statusJson != null);
+        Assert.Contains("\"ok\":true", statusJson);
+
+        var (okTrans, transJson) = ToolboxRpcClient.TryCallPayload(repo, new { cmd = "translate", text = "12345" }, 2000, 2000, pipeName);
+        Assert.True(okTrans && transJson != null);
+        Assert.Contains("\"identity\"", transJson);
+    }
+
+    [Fact]
+    public async Task TranslationEngine_MultiSegmentProgressCheckpointAndResume()
+    {
+        string repo = Path.Combine(_tempRoot, "trans-resume-repo");
+        string transDir = Path.Combine(repo, "tools", "translate");
+        Directory.CreateDirectory(transDir);
+        string vault = Path.Combine(_tempRoot, "trans-resume.dpapi");
+        string resumePath = Path.Combine(_tempRoot, "resume.json");
+        string progressPath = Path.Combine(_tempRoot, "progress.txt");
+        File.WriteAllText(Path.Combine(transDir, "config.toml"),
+            "engine = \"google_gtx\"\nmax_chars = 10000\ntimeout_s = 2\n");
+
+        string nonce = Guid.NewGuid().ToString("N")[..8];
+        string segA = $"[{nonce}-SEG1] " + new string('A', 1200) + ".";
+        string segB = $"[{nonce}-SEG2] " + new string('B', 1200) + ".";
+        string full = segA + "\n\n" + segB;
+
+        int callCount = 0;
+        bool failSecond = true;
+        var handler = new StubHttpHandler(req =>
+        {
+            callCount++;
+            string q = Uri.UnescapeDataString(req.RequestUri!.Query);
+            if (failSecond && q.Contains("BBBB"))
+                return new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError);
+            string marker = q.Contains("AAAA") ? "译文A" : "译文B";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent($"[[[\"{marker}\"]]]", Encoding.UTF8, "application/json")
+            };
+        });
+        using var http = new HttpClient(handler);
+        var engine = new TranslationEngine(repo, httpClient: http, vaultPathOverride: vault);
+
+        var partial = await engine.TranslateWithProgressAsync(full, "en", "zh", resumePath, progressPath, "req-1");
+        Assert.False(partial.Ok);
+        Assert.True(partial.Partial);
+        Assert.Equal(2, partial.TotalSegments);
+        Assert.Equal(1, partial.CompletedSegments);
+        Assert.Equal(1, partial.FailedSegments);
+        Assert.True(File.Exists(resumePath));
+        Assert.True(File.Exists(progressPath));
+        Assert.Contains("status=progress", File.ReadAllText(progressPath));
+
+        failSecond = false;
+        int callsBeforeResume = callCount;
+        var resumed = await engine.TranslateWithProgressAsync(full, "en", "zh", resumePath, progressPath, "req-2");
+        Assert.True(resumed.Ok);
+        Assert.Equal(1, resumed.ResumedSegments);
+        Assert.Equal(1, callCount - callsBeforeResume);
+        Assert.Contains("译文A", resumed.Text);
+        Assert.Contains("译文B", resumed.Text);
+        Assert.False(File.Exists(resumePath));
+    }
+
+    [Fact]
+    public void ConfigTransferService_ExportPreviewApplyAndAesGcmSecrets()
+    {
+        string repo = Path.Combine(_tempRoot, "transfer-repo");
+        string realRepo = RepoLocator.FindRepositoryRoot()!;
+        Directory.CreateDirectory(Path.Combine(repo, "ahk"));
+        File.Copy(Path.Combine(realRepo, "ahk", "shortcuts.ahk"), Path.Combine(repo, "ahk", "shortcuts.ahk"));
+        Directory.CreateDirectory(Path.Combine(repo, "tools", "translate"));
+        File.WriteAllText(Path.Combine(repo, "tools", "translate", "config.toml"), "max_chars = 2500\n");
+
+        string vaultSrc = Path.Combine(_tempRoot, "vault-src.dpapi");
+        string vaultDst = Path.Combine(_tempRoot, "vault-dst.dpapi");
+        CredentialStore.SetSecret("openai.api_key", "sk-secret-roundtrip", vaultSrc);
+
+        string plainBundle = ConfigTransferService.ExportBundleJson(repo, includeEncryptedSecrets: false, vaultOverride: vaultSrc);
+        Assert.DoesNotContain("sk-secret-roundtrip", plainBundle);
+        Assert.DoesNotContain("encrypted_credentials", plainBundle);
+        using (var plainDoc = JsonDocument.Parse(plainBundle))
+        {
+            var rgbMod = plainDoc.RootElement.GetProperty("modules").GetProperty("rgb");
+            Assert.False(rgbMod.GetProperty("fields").TryGetProperty("hi75.exe", out _));
+            Assert.Contains(rgbMod.GetProperty("skipped").EnumerateArray(), x => x.GetString() == "hi75.exe");
+        }
+
+        string encBundle = ConfigTransferService.ExportBundleJson(repo, includeEncryptedSecrets: true, passphrase: "correct horse battery", vaultOverride: vaultSrc);
+        Assert.DoesNotContain("sk-secret-roundtrip", encBundle);
+        Assert.Contains("encrypted_credentials", encBundle);
+
+        // Mutate max_chars locally so preview detects a diff.
+        using (var snap = JsonDocument.Parse(ConfigurationBridgeService.GetSnapshotJson(repo, "translate")))
+        {
+            string rev = snap.RootElement.GetProperty("revision").GetString()!;
+            ConfigurationBridgeService.ApplyRequestJson(repo, "translate", new { revision = rev, changes = new { max_chars = 1800 } });
+        }
+
+        // Remove stale revision from bundle to test value-level apply cleanly.
+        string strippedBundle = encBundle.Replace(
+            $"\"revision\": \"{JsonDocument.Parse(encBundle).RootElement.GetProperty("modules").GetProperty("translate").GetProperty("revision").GetString()}\"",
+            "\"revision\": \"\"");
+        using var previewDoc = JsonDocument.Parse(ConfigTransferService.PreviewImportJson(repo, strippedBundle));
+        Assert.True(previewDoc.RootElement.GetProperty("preview").GetProperty("has_encrypted_credentials").GetBoolean());
+        Assert.True(previewDoc.RootElement.GetProperty("preview").GetProperty("changes").GetArrayLength() >= 1);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            ConfigTransferService.ApplyImportJson(repo, strippedBundle, passphrase: "wrong-password", vaultOverride: vaultDst));
+        Assert.False(File.Exists(vaultDst));
+
+        ConfigTransferService.ApplyImportJson(repo, strippedBundle, passphrase: "correct horse battery", vaultOverride: vaultDst);
+        Assert.Equal("sk-secret-roundtrip", CredentialStore.ResolveSecret("openai.api_key", null, vaultDst));
+        using var afterSnap = JsonDocument.Parse(ConfigurationBridgeService.GetSnapshotJson(repo, "translate"));
+        Assert.Equal(2500, afterSnap.RootElement.GetProperty("fields").EnumerateArray().Single(f => f.GetProperty("key").GetString() == "max_chars").GetProperty("value").GetInt32());
+    }
+
+    [Fact]
+    public void StatusBridgeService_GetFullDiagnosticsJsonReturnsSchema()
+    {
+        string repo = RepoLocator.FindRepositoryRoot()!;
+        using var doc = JsonDocument.Parse(StatusBridgeService.GetFullDiagnosticsJson(repo, Environment.ProcessId));
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        var diags = doc.RootElement.GetProperty("diagnostics").EnumerateArray().ToArray();
+        Assert.Equal(3, diags.Length);
+        Assert.Contains(diags, d => d.GetProperty("id").GetString() == "translate");
+        Assert.Contains(diags, d => d.GetProperty("id").GetString() == "tts");
+        Assert.Contains(diags, d => d.GetProperty("id").GetString() == "ocr");
+    }
+
+    [Fact]
+    public void RdpProfileService_ResolveFallbackAndMissing()
+    {
+        string repo = Path.Combine(_tempRoot, "rdp-fallback-repo");
+        string rdpDir = RdpProfileService.GetRdpDirectory(repo);
+        Directory.CreateDirectory(rdpDir);
+        File.WriteAllText(Path.Combine(rdpDir, "devbox.rdp"), "full address:s:10.0.0.2\n");
+
+        var (profile, fullPath) = RdpProfileService.ResolveProfile(repo, "devbox");
+        Assert.Equal("devbox", profile.Name);
+        Assert.Equal(Path.GetFullPath(Path.Combine(rdpDir, "devbox.rdp")), fullPath);
+        Assert.Throws<InvalidOperationException>(() => RdpProfileService.ResolveProfile(repo, "nonexistent"));
+        Assert.Throws<InvalidOperationException>(() => RdpProfileService.ResolveProfile(repo, "../bad"));
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

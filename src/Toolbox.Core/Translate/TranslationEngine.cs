@@ -17,7 +17,13 @@ public sealed record TranslationOutcome(
     bool Cached,
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    string? FallbackFrom = null);
+    string? FallbackFrom = null,
+    bool Partial = false,
+    int TotalSegments = 1,
+    int CompletedSegments = 1,
+    int FailedSegments = 0,
+    int ResumedSegments = 0,
+    string? FallbackReason = null);
 
 public sealed record AiPromptPreset(string Id, string Label, string SystemPrompt);
 
@@ -152,19 +158,29 @@ public sealed partial class TranslationEngine
         string text,
         string? sourceOverride = null,
         string? targetOverride = null,
+        CancellationToken ct = default) =>
+        await TranslateWithProgressAsync(text, sourceOverride, targetOverride, null, null, null, ct);
+
+    public async Task<TranslationOutcome> TranslateWithProgressAsync(
+        string text,
+        string? sourceOverride = null,
+        string? targetOverride = null,
+        string? resumeFilePath = null,
+        string? progressOutputFile = null,
+        string? requestId = null,
         CancellationToken ct = default)
     {
         if (!ControlsStore.IsModuleEnabled(_repoRoot, "translate", defaultWhenMissing: true))
-            return new TranslationOutcome(false, "", "none", "auto", "auto", false, "disabled", "翻译已在工具箱设置中关闭");
+            return new TranslationOutcome(false, "", "none", "auto", "auto", false, "disabled", "翻译已在工具箱设置中关闭", TotalSegments: 1, CompletedSegments: 0, FailedSegments: 1);
 
         string trimmed = text?.Trim() ?? "";
         if (string.IsNullOrEmpty(trimmed))
-            return new TranslationOutcome(false, "", "none", "auto", "auto", false, "empty", "没有可翻译的文本");
+            return new TranslationOutcome(false, "", "none", "auto", "auto", false, "empty", "没有可翻译的文本", TotalSegments: 1, CompletedSegments: 0, FailedSegments: 1);
 
         var cfg = TomlDocumentStore.LoadFile(ConfigPath);
         int maxChars = Math.Clamp(cfg.GetInt("max_chars", 5000), 100, 20000);
         if (trimmed.Length > maxChars)
-            return new TranslationOutcome(false, "", "none", "auto", "auto", false, "too_long", $"文本超出上限 ({maxChars} 字)");
+            return new TranslationOutcome(false, "", "none", "auto", "auto", false, "too_long", $"文本超出上限 ({maxChars} 字)", TotalSegments: 1, CompletedSegments: 0, FailedSegments: 1);
 
         if (SymbolsOrDigitsOnlyRegex().IsMatch(trimmed))
             return new TranslationOutcome(true, trimmed, "identity", "auto", "auto", false);
@@ -186,35 +202,203 @@ public sealed partial class TranslationEngine
             var segments = SplitIntoSegments(trimmed, DefaultMaxSegmentChars);
             if (segments.Count > 1)
             {
-                var combined = new StringBuilder(trimmed.Length + 64);
+                string checkpointHash = Sha256Hex($"{src}|{tgt}|{trimmed}");
+                var restored = TryLoadCheckpoint(resumeFilePath, checkpointHash, segments.Count);
+                int total = segments.Count;
+                var translatedSegs = new string?[total];
+                int completed = 0;
+                int resumed = 0;
+                int failed = 0;
                 string lastEngine = primary;
                 string? anyFallbackFrom = null;
+                string? anyFallbackReason = null;
+                string? firstErrorCode = null;
+                string? firstErrorMessage = null;
                 bool allCached = true;
-                foreach (var (segText, sep) in segments)
+
+                for (int i = 0; i < total; i++)
                 {
+                    var (segText, _) = segments[i];
                     if (string.IsNullOrWhiteSpace(segText))
                     {
-                        combined.Append(segText);
-                        combined.Append(sep);
+                        translatedSegs[i] = segText;
+                        completed++;
                         continue;
                     }
+
+                    if (restored != null && restored.TryGetValue(i, out string? saved) && !string.IsNullOrEmpty(saved))
+                    {
+                        translatedSegs[i] = saved;
+                        completed++;
+                        resumed++;
+                        continue;
+                    }
+
                     var segOutcome = await TranslateSingleAsync(
                         segText, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct);
                     if (!segOutcome.Ok)
-                        return segOutcome;
-                    combined.Append(segOutcome.Text);
-                    combined.Append(sep);
-                    lastEngine = segOutcome.Engine;
-                    if (!string.IsNullOrEmpty(segOutcome.FallbackFrom))
-                        anyFallbackFrom ??= segOutcome.FallbackFrom;
-                    allCached &= segOutcome.Cached;
+                    {
+                        failed++;
+                        firstErrorCode ??= segOutcome.ErrorCode;
+                        firstErrorMessage ??= segOutcome.ErrorMessage;
+                        allCached = false;
+                    }
+                    else
+                    {
+                        translatedSegs[i] = segOutcome.Text;
+                        completed++;
+                        lastEngine = segOutcome.Engine;
+                        if (!string.IsNullOrEmpty(segOutcome.FallbackFrom))
+                        {
+                            anyFallbackFrom ??= segOutcome.FallbackFrom;
+                            anyFallbackReason ??= segOutcome.FallbackReason;
+                        }
+                        allCached &= segOutcome.Cached;
+                        SaveCheckpoint(resumeFilePath, checkpointHash, total, translatedSegs);
+                    }
+
+                    WriteProgressProtocol(progressOutputFile, requestId, completed, total, failed);
                 }
-                return new TranslationOutcome(true, combined.ToString(), lastEngine, src, tgt, allCached, FallbackFrom: anyFallbackFrom);
+
+                if (failed == 0)
+                {
+                    DeleteCheckpoint(resumeFilePath);
+                    var combined = new StringBuilder(trimmed.Length + 64);
+                    for (int i = 0; i < total; i++)
+                    {
+                        combined.Append(translatedSegs[i] ?? "");
+                        combined.Append(segments[i].Separator);
+                    }
+                    return new TranslationOutcome(
+                        true,
+                        combined.ToString(),
+                        lastEngine,
+                        src,
+                        tgt,
+                        allCached,
+                        FallbackFrom: anyFallbackFrom,
+                        Partial: false,
+                        TotalSegments: total,
+                        CompletedSegments: completed,
+                        FailedSegments: 0,
+                        ResumedSegments: resumed,
+                        FallbackReason: anyFallbackReason);
+                }
+
+                if (completed > 0)
+                {
+                    var partialBuilder = new StringBuilder(trimmed.Length + 64);
+                    for (int i = 0; i < total; i++)
+                    {
+                        partialBuilder.Append(translatedSegs[i] ?? segments[i].Text);
+                        partialBuilder.Append(segments[i].Separator);
+                    }
+                    return new TranslationOutcome(
+                        false,
+                        partialBuilder.ToString(),
+                        "mixed",
+                        src,
+                        tgt,
+                        false,
+                        ErrorCode: NormalizeAhkErrorCode(firstErrorCode),
+                        ErrorMessage: firstErrorMessage ?? "部分段落翻译失败，可重试",
+                        FallbackFrom: anyFallbackFrom,
+                        Partial: true,
+                        TotalSegments: total,
+                        CompletedSegments: completed,
+                        FailedSegments: failed,
+                        ResumedSegments: resumed,
+                        FallbackReason: anyFallbackReason);
+                }
+
+                return new TranslationOutcome(
+                    false,
+                    "",
+                    lastEngine,
+                    src,
+                    tgt,
+                    false,
+                    ErrorCode: NormalizeAhkErrorCode(firstErrorCode),
+                    ErrorMessage: firstErrorMessage ?? "翻译服务暂时不可用",
+                    FallbackFrom: anyFallbackFrom,
+                    Partial: false,
+                    TotalSegments: total,
+                    CompletedSegments: 0,
+                    FailedSegments: failed,
+                    ResumedSegments: resumed,
+                    FallbackReason: anyFallbackReason);
             }
         }
 
         return await TranslateSingleAsync(
             trimmed, src, tgt, primary, fallbackWithoutCreds, fallbackOnAuth, timeoutSec, maxCacheFiles, cfg, ct);
+    }
+
+    private static string NormalizeAhkErrorCode(string? code) => code switch
+    {
+        "auth_failed" or "auth_cooldown" or "credentials_missing" => "auth",
+        "timeout" => "timeout",
+        "too_long" => "too_long",
+        "config" => "config",
+        _ => "network"
+    };
+
+    private static Dictionary<int, string>? TryLoadCheckpoint(string? path, string expectedHash, int expectedTotal)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(AtomicFile.ReadTextBounded(path, 512 * 1024));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("hash", out var hEl) || !string.Equals(hEl.GetString(), expectedHash, StringComparison.Ordinal))
+                return null;
+            if (!root.TryGetProperty("total", out var tEl) || !tEl.TryGetInt32(out int total) || total != expectedTotal)
+                return null;
+            if (!root.TryGetProperty("segments", out var segEl) || segEl.ValueKind != JsonValueKind.Object)
+                return null;
+            var map = new Dictionary<int, string>();
+            foreach (var prop in segEl.EnumerateObject())
+            {
+                if (int.TryParse(prop.Name, out int idx) && idx >= 0 && idx < expectedTotal && prop.Value.ValueKind == JsonValueKind.String)
+                    map[idx] = prop.Value.GetString() ?? "";
+            }
+            return map;
+        }
+        catch { return null; }
+    }
+
+    private static void SaveCheckpoint(string? path, string hash, int total, string?[] translatedSegs)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            var dict = new Dictionary<string, string>();
+            for (int i = 0; i < translatedSegs.Length; i++)
+            {
+                if (translatedSegs[i] != null)
+                    dict[i.ToString()] = translatedSegs[i]!;
+            }
+            AtomicFile.WriteTextAtomic(path, JsonSerializer.Serialize(new { version = 1, hash, total, segments = dict }));
+        }
+        catch { }
+    }
+
+    private static void DeleteCheckpoint(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private static void WriteProgressProtocol(string? outputFile, string? requestId, int completed, int total, int failed)
+    {
+        if (string.IsNullOrWhiteSpace(outputFile)) return;
+        try
+        {
+            string reqLine = !string.IsNullOrWhiteSpace(requestId) ? $"version=1\nrequest_id={requestId}\n" : "version=1\n";
+            AtomicFile.WriteTextAtomic(outputFile, $"{reqLine}status=progress\ncompleted={completed}\ntotal={total}\nfailed={failed}\n");
+        }
+        catch { }
     }
 
     private async Task<TranslationOutcome> TranslateSingleAsync(
@@ -232,16 +416,18 @@ public sealed partial class TranslationEngine
         var chain = BuildEngineChain(primary, cfg);
         string? lastError = null;
         string? fallbackFrom = null;
+        string? fallbackReason = null;
         foreach (string engine in chain)
         {
             if (TryReadCache(engine, src, tgt, trimmed, out string cached))
-                return new TranslationOutcome(true, cached, engine, src, tgt, true, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null);
+                return new TranslationOutcome(true, cached, engine, src, tgt, true, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null, FallbackReason: engine != primary ? fallbackReason : null);
 
             string? cooldownFp = fallbackOnAuth ? ComputeAuthCooldownFingerprint(engine, cfg) : null;
             if (cooldownFp != null && IsAuthCooldownActive(cooldownFp))
             {
                 lastError = "auth_cooldown";
                 fallbackFrom ??= engine;
+                fallbackReason ??= "auth";
                 _logger.Warn($"engine={engine} skipped due to auth_cooldown");
                 continue;
             }
@@ -262,7 +448,7 @@ public sealed partial class TranslationEngine
                 if (cooldownFp != null)
                     ClearAuthCooldown(cooldownFp);
                 WriteCache(engine, src, tgt, trimmed, translated, maxCacheFiles);
-                return new TranslationOutcome(true, translated, engine, src, tgt, false, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null);
+                return new TranslationOutcome(true, translated, engine, src, tgt, false, FallbackFrom: engine != primary ? (fallbackFrom ?? primary) : null, FallbackReason: engine != primary ? fallbackReason : null);
             }
             catch (MissingCredentialsException)
             {
@@ -270,6 +456,7 @@ public sealed partial class TranslationEngine
                     return new TranslationOutcome(false, "", engine, src, tgt, false, "credentials_missing", "翻译服务尚未配置密钥");
                 lastError = "credentials_missing";
                 fallbackFrom ??= engine;
+                fallbackReason ??= "credentials";
                 continue;
             }
             catch (AuthFailedException)
@@ -280,18 +467,21 @@ public sealed partial class TranslationEngine
                     RecordAuthCooldown(cooldownFp);
                 lastError = "auth_failed";
                 fallbackFrom ??= engine;
+                fallbackReason ??= "auth";
                 continue;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 lastError = "timeout";
                 fallbackFrom ??= engine;
+                fallbackReason ??= "timeout";
                 _logger.Warn($"engine={engine} failed kind=timeout");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 lastError = ex.GetType().Name;
                 fallbackFrom ??= engine;
+                fallbackReason ??= "network";
                 _logger.Warn($"engine={engine} failed kind={lastError}");
             }
         }

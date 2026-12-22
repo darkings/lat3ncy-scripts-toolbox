@@ -106,7 +106,11 @@ internal static class PreferencesBridge
         }, cancellation);
 
     public static Task<JsonElement> RunFullStatusAsync(CancellationToken cancellation) =>
-        RunHelperAsync("toolbox_status.py", null, cancellation, new[] { "--owner-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--full" }, 16384, seconds: 75);
+        Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return ParseCloned(StatusBridgeService.GetFullDiagnosticsJson(ResolveRepoRootOrThrow(), Environment.ProcessId));
+        }, cancellation);
 
     static string ResolveRepoRootOrThrow()
     {

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Lat3ncyToolbox.Core.Audio;
 using Lat3ncyToolbox.Core.Config;
+using Lat3ncyToolbox.Core.Translate;
 
 namespace Lat3ncyToolbox.Core.Ops;
 
@@ -14,7 +15,7 @@ namespace Lat3ncyToolbox.Core.Ops;
 /// </summary>
 public sealed class ToolboxRpcServer : IDisposable
 {
-    private const int MaxMessageBytes = 64 * 1024;
+    private const int MaxMessageBytes = 256 * 1024;
     private readonly string _repoRoot;
     private readonly string _pipeName;
     private readonly CancellationTokenSource _cts = new();
@@ -70,10 +71,21 @@ public sealed class ToolboxRpcServer : IDisposable
                 string? requestLine = ReadBoundedLine(server, ioCts.Token);
                 if (string.IsNullOrWhiteSpace(requestLine)) continue;
 
-                string response = DispatchJson(requestLine);
+                // Extend deadline for slow commands (audio A2DP renegotiation / cloud translation).
+                int writeTimeoutMs = 1500;
+                if (requestLine.Contains("\"audio-toggle\"", StringComparison.OrdinalIgnoreCase)
+                    || requestLine.Contains("\"audio-ensure-headset\"", StringComparison.OrdinalIgnoreCase))
+                    writeTimeoutMs = 45000;
+                else if (requestLine.Contains("\"translate\"", StringComparison.OrdinalIgnoreCase))
+                    writeTimeoutMs = 20000;
+
+                using var respCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                respCts.CancelAfter(writeTimeoutMs);
+
+                string response = DispatchJson(requestLine, respCts.Token);
                 byte[] outBytes = Encoding.UTF8.GetBytes(response + "\n");
-                server.WriteAsync(outBytes, 0, outBytes.Length, ioCts.Token).GetAwaiter().GetResult();
-                server.FlushAsync(ioCts.Token).GetAwaiter().GetResult();
+                server.WriteAsync(outBytes, 0, outBytes.Length, respCts.Token).GetAwaiter().GetResult();
+                server.FlushAsync(respCts.Token).GetAwaiter().GetResult();
             }
             catch (OperationCanceledException)
             {
@@ -87,7 +99,7 @@ public sealed class ToolboxRpcServer : IDisposable
         }
     }
 
-    private string DispatchJson(string line)
+    private string DispatchJson(string line, CancellationToken ct)
     {
         try
         {
@@ -154,6 +166,21 @@ public sealed class ToolboxRpcServer : IDisposable
                     return JsonSerializer.Serialize(new { ok = r.Code is "SWITCHED" or "ALREADY", code = r.Code, detail = r.Detail });
                 }
 
+                case "translate":
+                {
+                    string text = doc.RootElement.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String
+                        ? tEl.GetString()!
+                        : (arg ?? "");
+                    string? src = doc.RootElement.TryGetProperty("source", out var sEl) && sEl.ValueKind == JsonValueKind.String
+                        ? sEl.GetString()
+                        : null;
+                    string? tgt = doc.RootElement.TryGetProperty("target", out var tgEl) && tgEl.ValueKind == JsonValueKind.String
+                        ? tgEl.GetString()
+                        : null;
+                    var outcome = new TranslationEngine(_repoRoot).TranslateAsync(text, src, tgt, ct).GetAwaiter().GetResult();
+                    return JsonSerializer.Serialize(outcome);
+                }
+
                 default:
                     return JsonSerializer.Serialize(new { ok = false, error = "unknown_command" });
             }
@@ -200,6 +227,14 @@ public static class ToolboxRpcClient
         string cmd,
         string? arg = null,
         int timeoutMs = 200,
+        string? pipeNameOverride = null) =>
+        TryCallPayload(repoRoot, new { cmd, arg }, timeoutMs, Math.Max(500, timeoutMs * 2), pipeNameOverride);
+
+    public static (bool Connected, string? ResponseJson) TryCallPayload(
+        string repoRoot,
+        object payload,
+        int connectTimeoutMs = 150,
+        int readTimeoutMs = 1500,
         string? pipeNameOverride = null)
     {
         string pipeName = !string.IsNullOrWhiteSpace(pipeNameOverride)
@@ -208,11 +243,11 @@ public static class ToolboxRpcClient
         try
         {
             using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-            client.Connect(timeoutMs);
+            client.Connect(connectTimeoutMs);
 
-            string payload = JsonSerializer.Serialize(new { cmd, arg }) + "\n";
-            byte[] outBytes = Encoding.UTF8.GetBytes(payload);
-            using var cts = new CancellationTokenSource(Math.Max(500, timeoutMs * 2));
+            string json = JsonSerializer.Serialize(payload) + "\n";
+            byte[] outBytes = Encoding.UTF8.GetBytes(json);
+            using var cts = new CancellationTokenSource(Math.Max(readTimeoutMs, connectTimeoutMs));
             client.WriteAsync(outBytes, 0, outBytes.Length, cts.Token).GetAwaiter().GetResult();
             client.FlushAsync(cts.Token).GetAwaiter().GetResult();
 

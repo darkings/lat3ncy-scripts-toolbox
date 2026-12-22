@@ -77,34 +77,28 @@ internal sealed partial class ToolboxSettingsWindow
 
     Expander CreateConfigTransferCard()
     {
-        var feedback = SettingsUi.Hint("导出脱敏配置包（不含任何密钥、日志或本机私有路径）；导入前会先预览变更项。");
+        var feedback = SettingsUi.Hint("导出配置包（默认脱敏不含密钥；可选 AES-GCM 加密打包本机 DPAPI 密钥）；导入前会先预览变更项。");
+        var includeSecrets = new CheckBox { Content = "同时加密导出翻译密钥（AES-GCM）", IsChecked = false };
         var exportBtn = new Button { Content = "导出配置包…" };
         var importBtn = new Button { Content = "导入配置包…" };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(exportBtn);
         actions.Children.Add(importBtn);
 
-        static async Task<(int Code, string Stdout)> RunTransferAsync(string repo, string args, CancellationToken ct)
+        async Task<string?> PromptPassphraseAsync(string title, string placeholder)
         {
-            string script = Path.Combine(repo, "tools", "toolbox_config_transfer.py");
-            var psi = new ProcessStartInfo("python.exe", $"\"{script}\" {args}")
+            var pwd = new PasswordBox { PlaceholderText = placeholder };
+            var dialog = new ContentDialog
             {
-                WorkingDirectory = repo,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
+                XamlRoot = ((FrameworkElement)Content).XamlRoot,
+                Title = title,
+                Content = pwd,
+                PrimaryButtonText = "确定",
+                CloseButtonText = "取消"
             };
-            psi.Environment["PYTHONIOENCODING"] = "utf-8";
-            psi.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
-            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("python_launch_failed");
-            var errTask = proc.StandardError.ReadToEndAsync(ct);
-            string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct);
-            _ = await errTask;
-            return (proc.ExitCode, stdout);
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                return null;
+            return pwd.Password;
         }
 
         exportBtn.Click += async (_, _) =>
@@ -112,24 +106,33 @@ internal sealed partial class ToolboxSettingsWindow
             exportBtn.IsEnabled = importBtn.IsEnabled = false;
             try
             {
+                bool withSecrets = includeSecrets.IsChecked == true;
+                string? passphrase = null;
+                if (withSecrets)
+                {
+                    passphrase = await PromptPassphraseAsync("设置配置包加密口令", "请输入用于 AES-GCM 加密密钥的口令");
+                    if (string.IsNullOrEmpty(passphrase))
+                    {
+                        feedback.Text = "已取消加密导出。";
+                        return;
+                    }
+                }
+
                 var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id)
                 {
-                    SuggestedFileName = "lat3ncy-toolbox-config"
+                    SuggestedFileName = withSecrets ? "lat3ncy-toolbox-config-encrypted" : "lat3ncy-toolbox-config"
                 };
                 picker.FileTypeChoices.Add("JSON 配置包", new List<string> { ".json" });
                 var picked = await picker.PickSaveFileAsync();
                 if (picked == null) return;
 
-                feedback.Text = "正在导出脱敏配置包…";
+                feedback.Text = "正在导出配置包…";
                 string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
-                var (code, stdout) = await Task.Run(() => RunTransferAsync(repo, "--export", _lifetime.Token), _lifetime.Token);
-                if (code != 0 || string.IsNullOrWhiteSpace(stdout))
-                {
-                    feedback.Text = "导出失败，请检查 Python 运行环境。";
-                    return;
-                }
-                AtomicFile.WriteTextAtomic(picked.Path, stdout);
-                feedback.Text = "已导出配置包：" + Path.GetFileName(picked.Path);
+                string json = await Task.Run(() => ConfigTransferService.ExportBundleJson(repo, withSecrets, passphrase), _lifetime.Token);
+                AtomicFile.WriteTextAtomic(picked.Path, json);
+                feedback.Text = withSecrets
+                    ? $"已加密导出配置包（含密钥）：{Path.GetFileName(picked.Path)}"
+                    : $"已导出脱敏配置包：{Path.GetFileName(picked.Path)}";
             }
             catch (Exception ex) { feedback.Text = "导出失败：" + ex.Message; }
             finally { exportBtn.IsEnabled = importBtn.IsEnabled = true; }
@@ -147,27 +150,29 @@ internal sealed partial class ToolboxSettingsWindow
 
                 feedback.Text = "正在预览配置变更…";
                 string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
-                string quoted = ProcessIdentity.QuoteCommandLineArg(picked.Path);
-                var (pCode, pOut) = await Task.Run(() => RunTransferAsync(repo, $"--preview {quoted}", _lifetime.Token), _lifetime.Token);
-                if (pCode != 0 || string.IsNullOrWhiteSpace(pOut))
-                {
-                    feedback.Text = "配置包无效或无法读取。";
-                    return;
-                }
-                using var previewDoc = JsonDocument.Parse(pOut);
+                string bundleJson = await Task.Run(() => AtomicFile.ReadTextBounded(picked.Path, ConfigTransferService.MaxBundleBytes), _lifetime.Token);
+                string previewJson = await Task.Run(() => ConfigTransferService.PreviewImportJson(repo, bundleJson), _lifetime.Token);
+                using var previewDoc = JsonDocument.Parse(previewJson);
                 var previewObj = previewDoc.RootElement.GetProperty("preview");
                 int changeCount = previewObj.GetProperty("changes").GetArrayLength();
-                if (changeCount == 0)
+                bool hasEncCreds = previewObj.TryGetProperty("has_encrypted_credentials", out var ecEl) && ecEl.GetBoolean();
+                if (changeCount == 0 && !hasEncCreds)
                 {
                     feedback.Text = "配置包与当前设置完全一致，无需导入。";
                     return;
+                }
+
+                string? passphrase = null;
+                if (hasEncCreds)
+                {
+                    passphrase = await PromptPassphraseAsync("输入解密口令（可选）", "留空仅导入普通配置，输入口令可同时恢复密钥");
                 }
 
                 var confirm = new ContentDialog
                 {
                     XamlRoot = ((FrameworkElement)Content).XamlRoot,
                     Title = "确认导入配置包",
-                    Content = $"即将更新 {changeCount} 项非密钥配置（来源：{Path.GetFileName(picked.Path)}）。密钥与本机私有路径不会被覆盖。",
+                    Content = $"即将更新 {changeCount} 项配置（来源：{Path.GetFileName(picked.Path)}）{(hasEncCreds && !string.IsNullOrEmpty(passphrase) ? "，并解密合并翻译密钥。" : "。密钥不会被覆盖。")}",
                     PrimaryButtonText = "确认导入",
                     CloseButtonText = "取消"
                 };
@@ -178,20 +183,20 @@ internal sealed partial class ToolboxSettingsWindow
                 }
 
                 feedback.Text = "正在应用配置包…";
-                var (aCode, _) = await Task.Run(() => RunTransferAsync(repo, $"--apply {quoted}", _lifetime.Token), _lifetime.Token);
-                if (aCode != 0)
-                {
-                    feedback.Text = "导入失败，原配置未受破坏。";
-                    return;
-                }
+                await Task.Run(() => ConfigTransferService.ApplyImportJson(repo, bundleJson, passphrase), _lifetime.Token);
                 _pages.Clear(); _moduleForms.Clear(); _preferenceForms.Clear(); _controlForms.Clear();
-                feedback.Text = $"已成功导入 {changeCount} 项配置，切换页面即可看到最新值。";
+                feedback.Text = $"已成功导入 {changeCount} 项配置{(hasEncCreds && !string.IsNullOrEmpty(passphrase) ? "及加密密钥" : "")}，切换页面即可看到最新值。";
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "invalid_passphrase")
+            {
+                feedback.Text = "解密口令错误，未修改任何设置或密钥。";
             }
             catch (Exception ex) { feedback.Text = "导入失败：" + ex.Message; }
             finally { exportBtn.IsEnabled = importBtn.IsEnabled = true; }
         };
 
         var inner = new StackPanel { Spacing = 8 };
+        inner.Children.Add(includeSecrets);
         inner.Children.Add(actions);
         inner.Children.Add(feedback);
         return new Expander

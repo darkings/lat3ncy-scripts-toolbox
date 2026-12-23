@@ -19,6 +19,7 @@ reload_ime_hud = true
 deploy_toolbox = true
 diagnose_ime_hud_anchor = true
 fix_rdp_clipboard_prompt = true
+upgrade_packages = true
 
 # success: success and failure toasts; failure: failures only; silent: no toasts.
 [notify]

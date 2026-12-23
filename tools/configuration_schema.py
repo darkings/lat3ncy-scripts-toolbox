@@ -31,6 +31,7 @@ MODULES = {
         field('maintenance.deploy_toolbox', '一键构建并上线', True, help='运行 Build-Toolbox.ps1 -DeployWinUi；仅电源组件哈希变化时才弹一次 UAC。'),
         field('maintenance.diagnose_ime_hud_anchor', '诊断光标定位', True, help='默认只读；命令的 Restart 参数仍是单独的显式操作。'),
         field('maintenance.fix_rdp_clipboard_prompt', '远程桌面剪贴板修复入口', True, help='仅控制命令是否可用，不修改系统策略或触发提权。'),
+        field('maintenance.upgrade_packages', '升级系统软件（Scoop / Winget）', True, help='从 Raycast 检查或升级 Scoop 与 Winget 软件包，并自动清理 Scoop 旧版本与缓存。'),
         field('notify.mode', '成功提示方式', 'success', choices=['success', 'failure', 'silent'],
               help='成功：成功与失败都提示；仅失败：只在失败时提示；静默：不弹系统通知。'),
         field('diagnostics.scope', '诊断输出范围', 'full', choices=['brief', 'full'],

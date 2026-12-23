@@ -81,6 +81,7 @@ public static partial class ConfigurationBridgeService
                 BoolF("maintenance.deploy_toolbox", "一键构建并上线", true, "运行 Build-Toolbox.ps1 -DeployWinUi；仅电源组件哈希变化时才弹一次 UAC。"),
                 BoolF("maintenance.diagnose_ime_hud_anchor", "诊断光标定位", true, "默认只读；命令的 Restart 参数仍是单独的显式操作。"),
                 BoolF("maintenance.fix_rdp_clipboard_prompt", "远程桌面剪贴板修复入口", true, "仅控制命令是否可用，不修改系统策略或触发提权。"),
+                BoolF("maintenance.upgrade_packages", "升级系统软件（Scoop / Winget）", true, "从 Raycast 检查或升级 Scoop 与 Winget 软件包，并自动清理 Scoop 旧版本与缓存。"),
                 StrF("notify.mode", "成功提示方式", "success", ["success", "failure", "silent"], "成功：成功与失败都提示；仅失败：只在失败时提示；静默：不弹系统通知。"),
                 StrF("diagnostics.scope", "诊断输出范围", "full", ["brief", "full"], "完整含日志摘录；简要只保留结论标记，不改变诊断结果。"),
             ]),

@@ -472,4 +472,16 @@ public static class RgbAmbientMath
             (byte)Math.Clamp((int)Math.Round(color.G * scale, MidpointRounding.ToEven), 0, 255),
             (byte)Math.Clamp((int)Math.Round(color.B * scale, MidpointRounding.ToEven), 0, 255));
     }
+
+    public static int ComputeAdaptiveFps(double idleForS, double idleTimeoutS, int fpsActive, int fpsIdle)
+    {
+        int active = Math.Max(1, fpsActive);
+        int idle = Math.Max(1, fpsIdle);
+        double deepIdleThreshold = Math.Max(idleTimeoutS * 3.0, 10.0);
+        if (idleForS >= deepIdleThreshold)
+            return Math.Min(idle, 2);
+        if (idleForS >= idleTimeoutS)
+            return idle;
+        return active;
+    }
 }

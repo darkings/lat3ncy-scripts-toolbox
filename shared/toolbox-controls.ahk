@@ -5,6 +5,8 @@ class ToolboxControls {
     static Active := Map()
     static Loaded := false
     static LastText := ""
+    static LastMtime := ""
+    static LastSize := -1
     static Timer := 0
     static TestPath := ""
     static LastFailureTick := -60000
@@ -136,7 +138,7 @@ class ToolboxControls {
         if this.Timer
             return
         this.Timer := ObjBindMethod(this, "Poll")
-        SetTimer(this.Timer, 500)
+        SetTimer(this.Timer, 1000)
         OnExit(ObjBindMethod(this, "Stop"))
     }
 
@@ -152,6 +154,20 @@ class ToolboxControls {
         if GetKeyState("CapsLock", "P")
             return
         try {
+            path := this.ProfilePath()
+            if FileExist(path) {
+                mtime := FileGetTime(path, "M")
+                size := FileGetSize(path)
+                if (mtime = this.LastMtime && size = this.LastSize)
+                    return
+                this.LastMtime := mtime
+                this.LastSize := size
+            } else if (this.LastSize = 0) {
+                return
+            } else {
+                this.LastMtime := ""
+                this.LastSize := 0
+            }
             text := this.ReadText()
             if text = this.LastText
                 return
@@ -177,13 +193,18 @@ class ToolboxControls {
         }
     }
 
-    static LastCaretStatusTick := -5000
+    static LastCaretStatusTick := -30000
+    static LastCaretKey := ""
     static PublishCaretStatus() {
-        if IsToolboxTestMode() || A_TickCount - this.LastCaretStatusTick < 5000
+        if IsToolboxTestMode()
             return
-        this.LastCaretStatusTick := A_TickCount
         if !ImeHud.CaretIdentityMatches(ImeHud._caretServerPid, ImeHud._caretServerCreated)
             return
+        curKey := ImeHud._caretServerPid "|" ImeHud._caretServerCreated
+        if (curKey = this.LastCaretKey && A_TickCount - this.LastCaretStatusTick < 30000)
+            return
+        this.LastCaretStatusTick := A_TickCount
+        this.LastCaretKey := curKey
         owner := DllCall("GetCurrentProcessId", "UInt")
         ownerCreated := ImeHud.ProcessCreationTicks(owner)
         if ownerCreated <= 0

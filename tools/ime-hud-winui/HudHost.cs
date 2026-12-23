@@ -48,6 +48,7 @@ internal sealed class HudHost : IDisposable
     CaretTrackerService? _caretTracker;
     ThemeHostedService? _themeHosted;
     SceneAutoSwitchService? _sceneAutoSwitch;
+    Lat3ncyToolbox.Core.Input.FindMouseService? _findMouse;
     Lat3ncyToolbox.Core.Ops.ToolboxRpcServer? _rpcServer;
     IslandSystemBackdrop? _islandBackdrop;
     Storyboard? _showStoryboard;
@@ -152,12 +153,19 @@ internal sealed class HudHost : IDisposable
                 catch (Exception error) { HudLog.Line("scene-auto=init-failed kind=" + error.GetType().Name); }
                 try
                 {
+                    _findMouse = new Lat3ncyToolbox.Core.Input.FindMouseService(repo, hostedInHud: true);
+                    HudLog.Line("find-mouse-hosted active=" + _findMouse.IsActive);
+                }
+                catch (Exception error) { HudLog.Line("find-mouse=init-failed kind=" + error.GetType().Name); }
+                try
+                {
                     _rpcServer = new Lat3ncyToolbox.Core.Ops.ToolboxRpcServer(
                         repo,
                         onThemeReload: _ => _themeHosted != null ? _themeHosted.ReloadScheduleNowAsync() : Task.FromResult(false));
                 }
                 catch (Exception error) { HudLog.Line("rpc-server=init-failed kind=" + error.GetType().Name); }
             }
+            ScheduleWorkingSetTrim("startup", TimeSpan.FromSeconds(10));
         }
     }
 
@@ -332,7 +340,11 @@ internal sealed class HudHost : IDisposable
         if (_settings == null)
         {
             _settings = new ToolboxSettingsWindow(() => { if (_tray != null) _ = _tray.RefreshPreferencesAsync(force: true); });
-            _settings.Closed += (_, _) => _settings = null;
+            _settings.Closed += (_, _) =>
+            {
+                _settings = null;
+                ScheduleWorkingSetTrim("settings-closed", TimeSpan.FromSeconds(3));
+            };
         }
         _settings.Activate();
         HudLog.Line("settings-open");
@@ -362,6 +374,8 @@ internal sealed class HudHost : IDisposable
             try { CloseHud("dispose"); } catch { }
         try { _rpcServer?.Dispose(); } catch { }
         _rpcServer = null;
+        try { _findMouse?.Dispose(); } catch { }
+        _findMouse = null;
         try { _sceneAutoSwitch?.Dispose(); } catch { }
         _sceneAutoSwitch = null;
         try { _themeHosted?.Dispose(); } catch { }
@@ -374,6 +388,27 @@ internal sealed class HudHost : IDisposable
             _wndProcPin.Free();
         HudLog.Line("host-disposed");
     }
+
+    void ScheduleWorkingSetTrim(string reason, TimeSpan delay)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay);
+                if (_disposed || _closing || _settings != null || _visible)
+                    return;
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+                EmptyWorkingSet(System.Diagnostics.Process.GetCurrentProcess().Handle);
+                HudLog.Line("ws-trimmed reason=" + reason);
+            }
+            catch { }
+        });
+    }
+
+    [DllImport("psapi.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool EmptyWorkingSet(IntPtr hProcess);
 
     void OnContentLoadedForBackdrop(object sender, RoutedEventArgs e)
     {
@@ -953,6 +988,8 @@ internal sealed class HudHost : IDisposable
         _settings = null;
         try { _rpcServer?.Dispose(); } catch { }
         _rpcServer = null;
+        try { _findMouse?.Dispose(); } catch { }
+        _findMouse = null;
         try { _sceneAutoSwitch?.Dispose(); } catch { }
         _sceneAutoSwitch = null;
         try { _themeHosted?.Dispose(); } catch { }

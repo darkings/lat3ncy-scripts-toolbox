@@ -22,6 +22,7 @@ class FindMouse {
     static WatchCallback := 0
     static HelperPid := 0
     static UseNativeHost := false
+    static HostedInHud := false
     static WinsockReady := false
     static LastError := 0
     static LastSizerResult := "idle"
@@ -62,7 +63,12 @@ class FindMouse {
         SetTimer(this.StartCallback, 0)
         SetTimer(this.WatchCallback, 0)
         this.Hook := 0
-        this.SendSizer("stop")
+        if this.HostedInHud {
+            this.SendPipe("pause")
+            this.HostedInHud := false
+        } else {
+            this.SendSizer("stop")
+        }
         this.ReleaseParentMutex()
     }
 
@@ -77,13 +83,25 @@ class FindMouse {
             this.Stop()
             return
         }
-        if (this.HelperPid && ProcessExist(this.HelperPid))
+        if this.HostedInHud {
+            if this.PipeOpen()
+                return
+            this.HostedInHud := false
+        } else if (this.HelperPid && ProcessExist(this.HelperPid)) {
             return
+        }
         this.ReapOrphanSizer()
         if this.EnsureSizer()
             this.LastSizerResult := this.SendRaw("ping")
         else
             this.LastSizerResult := "unavailable"
+    }
+
+    static IsHostedPipeAlive() {
+        if !this.PipeOpen()
+            return false
+        resp := this.SendPipe("status")
+        return InStr(resp, "hosted=1") > 0
     }
 
     static RepoRoot() {
@@ -280,8 +298,32 @@ class FindMouse {
     }
 
     static EnsureSizer() {
+        if this.HostedInHud && this.PipeOpen()
+            return true
         if (this.HelperPid && ProcessExist(this.HelperPid))
             return true
+        ; 优先复用 ImeHudWinUi 内置的 FindMouse 宿主管道（零额外 CLR 进程）
+        if this.IsHostedPipeAlive() {
+            this.HostedInHud := true
+            this.UseNativeHost := true
+            this.HelperPid := 0
+            this.SendPipe("resume")
+            return true
+        }
+        if ProcessExist("ImeHudWinUi.exe") {
+            deadline := A_TickCount + 1200
+            while (A_TickCount < deadline) {
+                if this.IsHostedPipeAlive() {
+                    this.HostedInHud := true
+                    this.UseNativeHost := true
+                    this.HelperPid := 0
+                    this.SendPipe("resume")
+                    return true
+                }
+                Sleep 50
+            }
+        }
+        this.HostedInHud := false
         if FileExist(this.HostExe()) {
             exe := this.StageHostBinaries()
             if (exe != "" && FileExist(exe)) {
@@ -366,6 +408,8 @@ class FindMouse {
     ; 也指向已经死掉的进程。先让它把光标还原、退出，之后启动的才是本次脚本的子进程。
     static ReapOrphanSizer() {
         if (this.HelperPid && ProcessExist(this.HelperPid))
+            return false
+        if this.IsHostedPipeAlive()
             return false
         reaped := false
         if this.PipeOpen() {

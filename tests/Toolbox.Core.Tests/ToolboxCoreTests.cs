@@ -2072,6 +2072,48 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Equal(210.0, RgbConfig.LoadFromFile(defaultPath).BrightnessLiftPeak);
     }
 
+    [Fact]
+    public void FindMouseService_ComputesExactAhkFnv1aPipeNameAndShakeDetectorMatches()
+    {
+        string p1 = Lat3ncyToolbox.Core.Input.FindMouseService.ComputeAhkPipeName(@"C:\Users\Jie\Projects\lat3ncy-scripts-toolbox");
+        string p2 = Lat3ncyToolbox.Core.Input.FindMouseService.ComputeAhkPipeName(@"c:\users\jie\projects\lat3ncy-scripts-toolbox\");
+        Assert.Equal(p1, p2);
+        Assert.StartsWith("Lat3ncyFindMouse-", p1, StringComparison.Ordinal);
+        Assert.Equal("Lat3ncyFindMouse-".Length + 8, p1.Length);
+
+        // Verify exact FNV-1a 32-bit hash against known algorithm
+        byte[] utf8 = Encoding.UTF8.GetBytes(@"c:\users\jie\projects\lat3ncy-scripts-toolbox");
+        uint expected = 2166136261u;
+        foreach (byte b in utf8)
+        {
+            expected ^= b;
+            expected *= 16777619u;
+        }
+        Assert.Equal($"Lat3ncyFindMouse-{expected:x8}", p1);
+
+        var detector = new Lat3ncyToolbox.Core.Input.FindMouseShakeDetector();
+        bool triggered = false;
+        for (int i = 0; i < 24; i++)
+        {
+            double dx = (i % 4 < 2) ? 45.0 : -45.0;
+            if (detector.ObserveDelta(dx, 2.0, i * 18L, false, false))
+            {
+                triggered = true;
+                break;
+            }
+        }
+        Assert.True(triggered);
+    }
+
+    [Fact]
+    public void RgbAmbientMath_ComputeAdaptiveFpsUsesActiveIdleAndDeepIdleTiers()
+    {
+        Assert.Equal(12, RgbAmbientMath.ComputeAdaptiveFps(idleForS: 0.5, idleTimeoutS: 3.0, fpsActive: 12, fpsIdle: 6));
+        Assert.Equal(6, RgbAmbientMath.ComputeAdaptiveFps(idleForS: 4.0, idleTimeoutS: 3.0, fpsActive: 12, fpsIdle: 6));
+        Assert.Equal(2, RgbAmbientMath.ComputeAdaptiveFps(idleForS: 10.5, idleTimeoutS: 3.0, fpsActive: 12, fpsIdle: 6));
+        Assert.Equal(1, RgbAmbientMath.ComputeAdaptiveFps(idleForS: 12.0, idleTimeoutS: 3.0, fpsActive: 12, fpsIdle: 1));
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

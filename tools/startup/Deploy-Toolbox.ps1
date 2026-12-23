@@ -67,5 +67,6 @@ try {
     $manifest | Add-Member -NotePropertyName Health -NotePropertyValue $health
     $manifest | Add-Member -NotePropertyName HostPath -NotePropertyValue (Get-Process -Id $PID).Path
     Save-ToolboxReleaseManifest $release $manifest
+    Remove-StaleToolboxArtifacts -RepoRoot $repo -KeepReleases 5 -MaxAgeDays 1
     [pscustomobject]@{Action='deployed';Release=$release;ChangedFiles=@($changes | ForEach-Object {$_.Relative});SourceStamp=$stamp;Health=$health} | ConvertTo-Json -Depth 5
 } finally {if($owned){$lease.ReleaseMutex()};$lease.Dispose()}

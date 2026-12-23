@@ -74,7 +74,14 @@ internal static class Program
         DateTime lastDriftCheckUtc = DateTime.MinValue;
         DateTime lastHeartbeatUtc = DateTime.MinValue;
         bool? lastCaffeine = null;
+        bool? lastEnabled = null;
         string? lastConfigHash = null;
+        string controlsPath = Path.Combine(PowerPolicyInfra.CanonicalizePath(repoRoot), ".toolbox-controls.json");
+        long lastControlsMtime = -1, lastControlsSize = -1;
+        bool cachedEnabled = true;
+        long lastConfigMtime = -1, lastConfigSize = -1;
+        string cachedConfigHash = "";
+        TimeSpan heartbeatInterval = TimeSpan.FromSeconds(25);
 
         try
         {
@@ -89,23 +96,45 @@ internal static class Program
 
                 try
                 {
-                    // Refresh controls & config safely
-                    bool enabled = PowerPolicyInfra.IsPowerModuleEnabled(repoRoot, defaultWhenMissing: true);
-                    if (!enabled)
+                    // Cache controls enable flag by file mtime/size (avoids 1Hz JSON parsing)
+                    var ctrlInfo = new FileInfo(controlsPath);
+                    long cMtime = ctrlInfo.Exists ? ctrlInfo.LastWriteTimeUtc.Ticks : 0;
+                    long cSize = ctrlInfo.Exists ? ctrlInfo.Length : 0;
+                    if (cMtime != lastControlsMtime || cSize != lastControlsSize)
+                    {
+                        cachedEnabled = PowerPolicyInfra.IsPowerModuleEnabled(repoRoot, defaultWhenMissing: true);
+                        lastControlsMtime = cMtime;
+                        lastControlsSize = cSize;
+                    }
+
+                    if (!cachedEnabled)
                     {
                         PowerNativeInterop.ReleaseSystemRequired();
-                        if (DateTime.UtcNow - lastHeartbeatUtc >= TimeSpan.FromSeconds(5))
+                        bool enabledChanged = lastEnabled != false;
+                        lastEnabled = false;
+                        if (enabledChanged || DateTime.UtcNow - lastHeartbeatUtc >= heartbeatInterval)
                         {
-                            WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine: false, enabled: false);
+                            WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine: false, enabled: false, configHash: cachedConfigHash);
                             lastHeartbeatUtc = DateTime.UtcNow;
                         }
                         Thread.Sleep(2000);
                         continue;
                     }
 
-                    cfg = LoadConfig(configPath);
-                    string cfgHash = ComputeConfigFingerprint(configPath);
-                    bool configChanged = lastConfigHash != null && !string.Equals(lastConfigHash, cfgHash, StringComparison.Ordinal);
+                    // Cache config.toml and SHA256 fingerprint by file mtime/size (avoids 1Hz double file reads)
+                    var cfgInfo = new FileInfo(configPath);
+                    long cfgMtime = cfgInfo.Exists ? cfgInfo.LastWriteTimeUtc.Ticks : 0;
+                    long cfgSize = cfgInfo.Exists ? cfgInfo.Length : 0;
+                    bool configChanged = false;
+                    if (cfgMtime != lastConfigMtime || cfgSize != lastConfigSize)
+                    {
+                        cfg = LoadConfig(configPath);
+                        cachedConfigHash = ComputeConfigFingerprint(configPath);
+                        configChanged = lastConfigHash != null && !string.Equals(lastConfigHash, cachedConfigHash, StringComparison.Ordinal);
+                        lastConfigMtime = cfgMtime;
+                        lastConfigSize = cfgSize;
+                    }
+
                     bool caffeine = IsCaffeineActive(cfg.CoffeeDir);
                     if (caffeine)
                         PowerNativeInterop.HoldSystemRequired("Lat3ncyToolbox Caffeine active");
@@ -113,7 +142,8 @@ internal static class Program
                         PowerNativeInterop.ReleaseSystemRequired();
 
                     var events = PowerNativeInterop.DrainEvents();
-                    bool stateChanged = configChanged || lastCaffeine != caffeine || events.Count > 0;
+                    bool enabledFlip = lastEnabled != true;
+                    bool stateChanged = configChanged || enabledFlip || lastCaffeine != caffeine || events.Count > 0;
                     if (stateChanged || DateTime.UtcNow - lastDriftCheckUtc >= TimeSpan.FromMinutes(2))
                     {
                         ReconcilePowerScheme(localRoot, cfg, caffeine, logger);
@@ -122,6 +152,7 @@ internal static class Program
                             logger.Info($"caffeine changed: {lastCaffeine} -> {caffeine}");
                         lastCaffeine = caffeine;
                     }
+                    lastEnabled = true;
 
                     if (configChanged || DateTime.UtcNow - lastWakeSweepUtc >= TimeSpan.FromMinutes(5))
                     {
@@ -131,16 +162,16 @@ internal static class Program
 
                     if (configChanged)
                     {
-                        logger.Info($"config hot-reloaded hash={cfgHash[..Math.Min(12, cfgHash.Length)]}");
-                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true, configHash: cfgHash);
+                        logger.Info($"config hot-reloaded hash={cachedConfigHash[..Math.Min(12, cachedConfigHash.Length)]}");
+                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true, configHash: cachedConfigHash);
                         lastHeartbeatUtc = DateTime.UtcNow;
                     }
-                    else if (DateTime.UtcNow - lastHeartbeatUtc >= TimeSpan.FromSeconds(5))
+                    else if (stateChanged || DateTime.UtcNow - lastHeartbeatUtc >= heartbeatInterval)
                     {
-                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true, configHash: cfgHash);
+                        WriteHeartbeat(statusFile, repoRoot, creationFt, caffeine, enabled: true, configHash: cachedConfigHash);
                         lastHeartbeatUtc = DateTime.UtcNow;
                     }
-                    lastConfigHash = cfgHash;
+                    lastConfigHash = cachedConfigHash;
                 }
                 catch (Exception ex)
                 {

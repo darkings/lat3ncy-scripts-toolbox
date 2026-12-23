@@ -344,16 +344,21 @@ public sealed class RgbAmbientService
         using var hi75 = new Hi75Controller(cfg);
         using var sampler = ScreenSamplerFactory.Create(cfg, backendOverride);
 
-        StartShutdownWatcher(shutdownCts);
+        var shutdownState = new ShutdownAndPowerState();
+        StartShutdownWatcher(shutdownCts, shutdownState);
 
         RgbFloatColor? ema = null;
         RgbByteColor? displayed = null;
         RgbByteColor? lastActive = null;
+        RgbByteColor? lastWrittenDisplayed = null;
         double lastChangeT = Environment.TickCount64 / 1000.0;
         double lastModuleCheckT = 0.0;
         double lastStatusWriteT = 0.0;
         bool wroteInitialStatus = false;
         bool moduleEnabled = true;
+        string controlsPath = Path.Combine(_repoRoot, ".toolbox-controls.json");
+        long lastControlsMtimeTicks = -1;
+        long lastControlsSize = -1;
         double? darkSinceS = null;
         double deadlineT = maxSeconds > 0 ? lastChangeT + maxSeconds : double.MaxValue;
         string statusPath = Path.Combine(RepoLocator.GetLocalAppDataRoot(), RgbStatusFileName);
@@ -366,20 +371,32 @@ public sealed class RgbAmbientService
                 if (t0 >= deadlineT || IsQuitRequested(quitFlag))
                     break;
 
-                if (t0 - lastModuleCheckT >= 1.5)
+                if (t0 - lastModuleCheckT >= 2.0)
                 {
-                    moduleEnabled = ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true);
                     lastModuleCheckT = t0;
+                    try
+                    {
+                        var fi = new FileInfo(controlsPath);
+                        long mtime = fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0;
+                        long size = fi.Exists ? fi.Length : 0;
+                        if (mtime != lastControlsMtimeTicks || size != lastControlsSize)
+                        {
+                            moduleEnabled = ControlsStore.IsModuleEnabled(_repoRoot, "rgb", defaultWhenMissing: true);
+                            lastControlsMtimeTicks = mtime;
+                            lastControlsSize = size;
+                        }
+                    }
+                    catch { }
                 }
 
-                if (!moduleEnabled || File.Exists(disabledFlag))
+                if (shutdownState.IsPaused || !moduleEnabled || File.Exists(disabledFlag))
                 {
                     openRgb.Off();
                     hi75.Off();
                     hi75.TickKeepalive();
                     displayed = null;
                     darkSinceS = null;
-                    Thread.Sleep(150);
+                    Thread.Sleep(shutdownState.IsPaused ? 500 : 250);
                     continue;
                 }
 
@@ -409,10 +426,15 @@ public sealed class RgbAmbientService
                     }
                     hi75.TickKeepalive();
 
-                    if ((!wroteInitialStatus && target.HasValue) || (t0 - lastStatusWriteT) >= cfg.LogIntervalS)
+                    bool needStatusWrite =
+                        (!wroteInitialStatus && target.HasValue)
+                        || ((t0 - lastStatusWriteT) >= cfg.LogIntervalS && RgbAmbientMath.ColorDelta(displayed, lastWrittenDisplayed) >= 2.0)
+                        || ((t0 - lastStatusWriteT) >= Math.Max(cfg.LogIntervalS, 30.0));
+                    if (needStatusWrite)
                     {
                         wroteInitialStatus = true;
                         lastStatusWriteT = t0;
+                        lastWrittenDisplayed = displayed;
                         try
                         {
                             var g = sampler.Geometry;
@@ -452,7 +474,8 @@ public sealed class RgbAmbientService
                     hi75.TickKeepalive();
                 }
 
-                int fps = (t0 - lastChangeT) >= cfg.IdleTimeoutS ? cfg.FpsIdle : cfg.FpsActive;
+                double idleForS = t0 - lastChangeT;
+                int fps = RgbAmbientMath.ComputeAdaptiveFps(idleForS, cfg.IdleTimeoutS, cfg.FpsActive, cfg.FpsIdle);
                 double frameBudgetMs = 1000.0 / Math.Max(1, fps);
                 double spentMs = (Environment.TickCount64 / 1000.0 - t0) * 1000.0;
                 int sleepMs = Math.Max(1, (int)(frameBudgetMs - spentMs));
@@ -502,17 +525,53 @@ public sealed class RgbAmbientService
         }
     }
 
-    private static void StartShutdownWatcher(CancellationTokenSource cts)
+    private sealed class ShutdownAndPowerState
+    {
+        public volatile bool SessionLocked;
+        public volatile bool DisplayOff;
+        public bool IsPaused => SessionLocked || DisplayOff;
+    }
+
+    private static void StartShutdownWatcher(CancellationTokenSource cts, ShutdownAndPowerState state)
     {
         var thread = new Thread(() =>
         {
             const uint wmQueryEndSession = 0x0011;
             const uint wmEndSession = 0x0016;
+            const uint wmPowerBroadcast = 0x0218;
+            const uint wmWtsSessionChange = 0x02B1;
+            const int pbtPowerSettingChange = 0x8013;
+            const int wtsSessionLock = 0x7;
+            const int wtsSessionUnlock = 0x8;
+            const int notifyForThisSession = 0;
             const uint wsExToolWindow = 0x00000080;
+            Guid guidConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
+
             WndProcDelegate proc = (hwnd, msg, wParam, lParam) =>
             {
                 if (msg is wmQueryEndSession or wmEndSession)
+                {
                     cts.Cancel();
+                }
+                else if (msg == wmWtsSessionChange)
+                {
+                    int code = wParam.ToInt32();
+                    if (code == wtsSessionLock) state.SessionLocked = true;
+                    else if (code == wtsSessionUnlock) state.SessionLocked = false;
+                }
+                else if (msg == wmPowerBroadcast && wParam.ToInt32() == pbtPowerSettingChange && lParam != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var setting = Marshal.PtrToStructure<PowerBroadcastSetting>(lParam);
+                        if (setting.PowerSetting == guidConsoleDisplayState && setting.DataLength >= 4)
+                        {
+                            int displayState = Marshal.ReadInt32(lParam, Marshal.SizeOf<PowerBroadcastSetting>());
+                            state.DisplayOff = displayState == 0;
+                        }
+                    }
+                    catch { }
+                }
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
             };
             string clsName = $"Lat3ncyRgbShutdown-{Environment.ProcessId}";
@@ -524,19 +583,45 @@ public sealed class RgbAmbientService
             RegisterClassW(ref wc);
             IntPtr hwnd = CreateWindowExW(wsExToolWindow, clsName, "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (hwnd == IntPtr.Zero) return;
-            while (!cts.IsCancellationRequested && GetMessageW(out Msg msg, hwnd, 0, 0) > 0)
+
+            bool wtsOk = false;
+            IntPtr powerNotify = IntPtr.Zero;
+            try
             {
-                TranslateMessage(ref msg);
-                DispatchMessageW(ref msg);
+                wtsOk = WTSRegisterSessionNotification(hwnd, notifyForThisSession);
+                powerNotify = RegisterPowerSettingNotification(hwnd, ref guidConsoleDisplayState, 0);
+                while (!cts.IsCancellationRequested && GetMessageW(out Msg msg, hwnd, 0, 0) > 0)
+                {
+                    TranslateMessage(ref msg);
+                    DispatchMessageW(ref msg);
+                }
             }
-            DestroyWindow(hwnd);
-            GC.KeepAlive(proc);
+            finally
+            {
+                if (powerNotify != IntPtr.Zero)
+                {
+                    try { UnregisterPowerSettingNotification(powerNotify); } catch { }
+                }
+                if (wtsOk)
+                {
+                    try { WTSUnRegisterSessionNotification(hwnd); } catch { }
+                }
+                DestroyWindow(hwnd);
+                GC.KeepAlive(proc);
+            }
         })
         {
             IsBackground = true,
             Name = "RgbShutdownWatcher"
         };
         thread.Start();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerBroadcastSetting
+    {
+        public Guid PowerSetting;
+        public uint DataLength;
     }
 
     private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -590,4 +675,19 @@ public sealed class RgbAmbientService
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyWindow(IntPtr hwnd);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSRegisterSessionNotification(IntPtr hWnd, int dwFlags);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, int flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterPowerSettingNotification(IntPtr handle);
 }

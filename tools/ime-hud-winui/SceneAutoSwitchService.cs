@@ -6,21 +6,97 @@ using Lat3ncyToolbox.Core.Ops;
 namespace Lat3ncyToolbox.ImeHudWinUi;
 
 /// <summary>
-/// Opt-in foreground process watcher for Scene Engine 2.0.
-/// Completely inert (zero Win32 calls) when `AutoSwitchEnabled` is false.
-/// Never overrides or auto-restores manually activated scenes.
+/// Event-aware foreground process watcher for Scene Engine 2.0.
+/// Completely zero-wakeup when all auto-switch rules are disabled: watches `.toolbox-state\scene-rules.json`
+/// via `FileSystemWatcher` and only arms the 2.5s poll timer while at least one auto rule is active.
 /// </summary>
 internal sealed class SceneAutoSwitchService : IDisposable
 {
+    private const int PollIntervalMs = 2500;
+
     private readonly string _repoRoot;
+    private readonly string _stateDir;
+    private readonly string _rulesPath;
     private readonly Timer _timer;
+    private readonly FileSystemWatcher? _watcher;
+    private readonly object _gate = new();
+
+    private SceneProfileService.SceneAutoRules _cachedRules = new(false, [], [], false, false, false, "");
+    private long _lastRulesMtimeTicks = -1;
+    private long _lastRulesSize = -1;
     private int _ticking;
     private bool _disposed;
 
     public SceneAutoSwitchService(string repoRoot)
     {
         _repoRoot = RepoLocator.CanonicalizePath(repoRoot);
-        _timer = new Timer(_ => OnTick(), null, TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(2500));
+        _stateDir = Path.Combine(_repoRoot, ".toolbox-state");
+        _rulesPath = Path.Combine(_stateDir, "scene-rules.json");
+        _timer = new Timer(_ => OnTick(), null, Timeout.Infinite, Timeout.Infinite);
+
+        try
+        {
+            Directory.CreateDirectory(_stateDir);
+            _watcher = new FileSystemWatcher(_stateDir, "scene-rules.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                IncludeSubdirectories = false,
+                EnableRaisingEvents = true
+            };
+            _watcher.Changed += OnRulesFileChanged;
+            _watcher.Created += OnRulesFileChanged;
+            _watcher.Renamed += OnRulesFileChanged;
+            _watcher.Deleted += OnRulesFileChanged;
+        }
+        catch (Exception ex)
+        {
+            HudLog.Line("scene-auto-watcher-err=" + ex.GetType().Name);
+        }
+
+        RefreshRulesAndTimer(initial: true);
+    }
+
+    private void OnRulesFileChanged(object sender, FileSystemEventArgs e)
+    {
+        if (_disposed) return;
+        RefreshRulesAndTimer(initial: false);
+    }
+
+    private static bool AnyRuleEnabled(SceneProfileService.SceneAutoRules rules) =>
+        rules.AutoSwitchEnabled
+        || rules.AutoPresentationOnExternalMonitor
+        || !string.IsNullOrWhiteSpace(rules.AutoSceneOnBattery);
+
+    private void RefreshRulesAndTimer(bool initial)
+    {
+        if (_disposed) return;
+        bool active;
+        lock (_gate)
+        {
+            try
+            {
+                var fi = new FileInfo(_rulesPath);
+                long mtime = fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0;
+                long size = fi.Exists ? fi.Length : 0;
+                if (initial || mtime != _lastRulesMtimeTicks || size != _lastRulesSize)
+                {
+                    _cachedRules = SceneProfileService.GetRules(_repoRoot);
+                    _lastRulesMtimeTicks = mtime;
+                    _lastRulesSize = size;
+                }
+            }
+            catch { }
+            active = AnyRuleEnabled(_cachedRules);
+        }
+
+        try
+        {
+            if (active)
+                _timer.Change(initial ? 5000 : 250, PollIntervalMs);
+            else
+                _timer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private void OnTick()
@@ -30,9 +106,13 @@ internal sealed class SceneAutoSwitchService : IDisposable
 
         try
         {
-            var rules = SceneProfileService.GetRules(_repoRoot);
-            if (!rules.AutoSwitchEnabled && !rules.AutoPresentationOnExternalMonitor && string.IsNullOrWhiteSpace(rules.AutoSceneOnBattery))
+            SceneProfileService.SceneAutoRules rules;
+            lock (_gate) { rules = _cachedRules; }
+            if (!AnyRuleEnabled(rules))
+            {
+                try { _timer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
                 return;
+            }
 
             string? procName = rules.AutoSwitchEnabled ? TryGetForegroundProcessName() : null;
             int monitorCount = rules.AutoPresentationOnExternalMonitor ? Math.Max(1, GetSystemMetrics(80)) : 1;
@@ -80,6 +160,11 @@ internal sealed class SceneAutoSwitchService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_watcher != null)
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Dispose();
+        }
         _timer.Dispose();
     }
 

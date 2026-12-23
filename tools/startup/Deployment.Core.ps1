@@ -265,3 +265,28 @@ function Invoke-ToolboxReleaseTransaction {
         throw $failure
     }
 }
+
+function Remove-StaleToolboxArtifacts {
+    param([string]$RepoRoot,[int]$KeepReleases=5,[int]$MaxAgeDays=1)
+    $tmpRoot=Join-Path $RepoRoot '.tmp'
+    if(-not(Test-Path -LiteralPath $tmpRoot -PathType Container)){return}
+    $releasesDir=Join-Path $tmpRoot 'releases'
+    if(Test-Path -LiteralPath $releasesDir -PathType Container){
+        $dirs=@(Get-ChildItem -LiteralPath $releasesDir -Directory -Force | Sort-Object LastWriteTimeUtc -Descending)
+        if($dirs.Count -gt $KeepReleases){
+            foreach($old in $dirs | Select-Object -Skip $KeepReleases){
+                try {Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction Stop} catch {}
+            }
+        }
+    }
+    $cutoff=[DateTime]::UtcNow.AddDays(-[Math]::Max(0,$MaxAgeDays))
+    $rebuildsDir=Join-Path $tmpRoot 'hud-rebuilds'
+    if(Test-Path -LiteralPath $rebuildsDir -PathType Container){
+        foreach($d in @(Get-ChildItem -LiteralPath $rebuildsDir -Directory -Force)){
+            try {if($d.LastWriteTimeUtc -le $cutoff){Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop}} catch {}
+        }
+    }
+    foreach($d in @(Get-ChildItem -LiteralPath $tmpRoot -Directory -Force -Filter 'settings-autosave-native-*')){
+        try {if($d.LastWriteTimeUtc -le $cutoff){Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop}} catch {}
+    }
+}

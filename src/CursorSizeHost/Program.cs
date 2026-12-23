@@ -59,6 +59,7 @@ internal static class Program
     private static int _animTarget;
     private static WndProcDelegate? _wndProcPin;
     private static readonly ManualResetEventSlim StopEvent = new(false);
+    private static readonly CancellationTokenSource StopCts = new();
     private static readonly ManualResetEventSlim HwndReady = new(false);
 
     [STAThread]
@@ -101,6 +102,7 @@ internal static class Program
         RunRawInputActorLoop();
 
         StopEvent.Set();
+        StopCts.Cancel();
         RestoreAllCursors();
         ClearCursorCache();
         return 0;
@@ -124,6 +126,7 @@ internal static class Program
                 if (wait != 0)
                 {
                     StopEvent.Set();
+                    StopCts.Cancel();
                     HwndReady.Wait(TimeSpan.FromSeconds(3));
                     PostActorMessage(WM_APP_STOP);
                 }
@@ -157,17 +160,14 @@ internal static class Program
                     outBufferSize: 512,
                     security);
 
-                var waitTask = server.WaitForConnectionAsync();
-                while (!waitTask.IsCompleted && !StopEvent.IsSet)
-                    Thread.Sleep(50);
-                if (StopEvent.IsSet) break;
-                waitTask.GetAwaiter().GetResult();
+                server.WaitForConnectionAsync(StopCts.Token).GetAwaiter().GetResult();
 
                 // Read bounded command line (max 256 bytes) with 1s timeout so a stalled client cannot wedge the server
                 byte[] buf = new byte[256];
                 int read;
-                using (var readCts = new CancellationTokenSource(1000))
+                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(StopCts.Token))
                 {
+                    readCts.CancelAfter(1000);
                     read = server.ReadAsync(buf, 0, buf.Length, readCts.Token).GetAwaiter().GetResult();
                 }
                 if (read <= 0) continue;
@@ -177,9 +177,14 @@ internal static class Program
                 server.Write(outBytes, 0, outBytes.Length);
                 server.Flush();
             }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
             catch
             {
-                Thread.Sleep(50);
+                if (StopCts.IsCancellationRequested) break;
+                try { StopCts.Token.WaitHandle.WaitOne(50); } catch { break; }
             }
         }
     }
@@ -193,7 +198,7 @@ internal static class Program
             "large" => PostActorMessage(WM_APP_LARGE) ? "ok" : "err",
             "rest" => PostActorMessage(WM_APP_REST) ? "ok" : "err",
             "stop" => PostActorMessage(WM_APP_STOP) ? "ok" : "err",
-            "status" => $"ok|paused={(_paused ? 1 : 0)}|enlarged={(_enlarged ? 1 : 0)}|triggers={Detector.Triggers}",
+            "status" => $"ok|hosted=0|paused={(_paused ? 1 : 0)}|enlarged={(_enlarged ? 1 : 0)}|triggers={Detector.Triggers}",
             _ => "unknown"
         };
 

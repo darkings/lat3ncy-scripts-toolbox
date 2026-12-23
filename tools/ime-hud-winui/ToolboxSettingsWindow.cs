@@ -160,9 +160,24 @@ internal sealed partial class ToolboxSettingsWindow : Window
             args.Cancel = true;
             if (!_closing) _ = CloseAfterSaveAsync();
         };
-        Closed += (_, _) => { _closed = true; _debounce.Stop(); _reloadPoll.Stop(); _lifetime.Cancel();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _debounce.Stop();
+            _reloadPoll.Stop();
+            _lifetime.Cancel();
             _reloadCompletion?.TrySetCanceled(_lifetime.Token);
-            ToolboxTray.ReleaseWindowIcon(_windowIcon); _windowIcon = IntPtr.Zero; HudLog.Line("settings-closed"); };
+            _pages.Clear();
+            _moduleForms.Clear();
+            _preferenceForms.Clear();
+            _controlForms.Clear();
+            _searchSections.Clear();
+            _credentials = null;
+            try { Content = null; } catch { }
+            ToolboxTray.ReleaseWindowIcon(_windowIcon);
+            _windowIcon = IntPtr.Zero;
+            HudLog.Line("settings-closed");
+        };
         _ = InitializeWindowIconAsync();
         SelectModule("general");
     }

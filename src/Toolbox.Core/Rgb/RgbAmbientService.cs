@@ -135,7 +135,7 @@ public sealed class RgbAmbientService
         {
             if (File.Exists(statusPath))
             {
-                using var doc = JsonDocument.Parse(AtomicFile.ReadBytesBounded(statusPath, 8192));
+                using var doc = JsonDocument.Parse(AtomicFile.ReadBytesBounded(statusPath, 16384));
                 live = doc.RootElement.Clone();
             }
         }
@@ -149,10 +149,64 @@ public sealed class RgbAmbientService
             captureBackend = cfg.CaptureBackend,
             captureMonitor = cfg.CaptureMonitor,
             captureRegion = cfg.CaptureRegion,
+            colorMode = cfg.ColorMode,
             wgcSupported = WgcScreenSampler.IsSupported(),
             configPath = _configPath,
             rgbRoot = _rgbRoot,
             live
+        });
+    }
+
+    public string InspectJson(bool liveOnly = false, string? backendOverride = null)
+    {
+        var cfg = RgbConfig.Load(_repoRoot);
+        string statusPath = Path.Combine(RepoLocator.GetLocalAppDataRoot(), RgbStatusFileName);
+        if (liveOnly)
+        {
+            JsonElement? live = null;
+            try
+            {
+                if (File.Exists(statusPath))
+                {
+                    using var doc = JsonDocument.Parse(AtomicFile.ReadBytesBounded(statusPath, 16384));
+                    live = doc.RootElement.Clone();
+                }
+            }
+            catch { }
+            return JsonSerializer.Serialize(new
+            {
+                ok = live.HasValue,
+                source = "live-status",
+                colorMode = cfg.ColorMode,
+                statusPath,
+                live
+            });
+        }
+
+        using var sampler = ScreenSamplerFactory.Create(cfg, backendOverride, strict: !string.IsNullOrWhiteSpace(backendOverride));
+        var (buf, px) = sampler.Grab();
+        var (_, dominantSample, br) = RgbAmbientMath.ProcessFrame(
+            buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "dominant");
+        var (_, meanSample, _) = RgbAmbientMath.ProcessFrame(
+            buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "mean");
+        var topColors = RgbAmbientMath.AnalyzeFrameHistogram(buf, px, cfg.MinBrightness, 5);
+        var g = sampler.Geometry;
+        return JsonSerializer.Serialize(new
+        {
+            ok = true,
+            source = "capture",
+            backend = sampler.BackendName,
+            monitor = cfg.CaptureMonitor,
+            region = cfg.CaptureRegion,
+            colorMode = cfg.ColorMode,
+            screenW = g.ScreenWidth,
+            screenH = g.ScreenHeight,
+            crop = $"{g.X},{g.Y},{g.Width},{g.Height}",
+            pixelCount = px,
+            brightness = Math.Round(br, 2),
+            dominantRgb = dominantSample.HasValue ? new int[] { dominantSample.Value.R, dominantSample.Value.G, dominantSample.Value.B } : null,
+            meanRgb = meanSample.HasValue ? new int[] { meanSample.Value.R, meanSample.Value.G, meanSample.Value.B } : null,
+            topColors = topColors.Select(b => new { name = b.Name, pct = b.Pct, avgRgb = b.AvgRgb }).ToArray()
         });
     }
 
@@ -242,10 +296,10 @@ public sealed class RgbAmbientService
         {
             var (buf, px) = sampler.Grab();
             (ema, var rgb, double br) = RgbAmbientMath.ProcessFrame(
-                buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta);
+                buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: cfg.ColorMode);
             frames++;
             if (rgb.HasValue)
-                Console.WriteLine($"backend={sampler.BackendName} frame={frames} br={br:F1} rgb=({rgb.Value.R},{rgb.Value.G},{rgb.Value.B})");
+                Console.WriteLine($"backend={sampler.BackendName} mode={cfg.ColorMode} frame={frames} br={br:F1} rgb=({rgb.Value.R},{rgb.Value.G},{rgb.Value.B})");
             Thread.Sleep(Math.Max(16, 1000 / cfg.FpsActive));
         }
         return 0;
@@ -332,7 +386,7 @@ public sealed class RgbAmbientService
                 {
                     var (buf, px) = sampler.Grab();
                     (ema, var target, double br) = RgbAmbientMath.ProcessFrame(
-                        buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta);
+                        buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: cfg.ColorMode);
                     if (RgbAmbientMath.ShouldAutoOff(cfg.AutoOff, br, cfg.OffBrightness, cfg.OffHoldS, t0, ref darkSinceS))
                     {
                         openRgb.Off();
@@ -361,18 +415,27 @@ public sealed class RgbAmbientService
                         try
                         {
                             var g = sampler.Geometry;
+                            var (_, dominantSample, _) = RgbAmbientMath.ProcessFrame(
+                                buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "dominant");
+                            var (_, meanSample, _) = RgbAmbientMath.ProcessFrame(
+                                buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "mean");
+                            var topColors = RgbAmbientMath.AnalyzeFrameHistogram(buf, px, cfg.MinBrightness, 5);
                             string json = JsonSerializer.Serialize(new
                             {
                                 backend = sampler.BackendName,
                                 monitor = cfg.CaptureMonitor,
                                 region = cfg.CaptureRegion,
+                                colorMode = cfg.ColorMode,
                                 screenW = g.ScreenWidth,
                                 screenH = g.ScreenHeight,
                                 crop = $"{g.X},{g.Y},{g.Width},{g.Height}",
                                 pixelCount = px,
                                 brightness = Math.Round(br, 2),
                                 targetRgb = target.HasValue ? new int[] { target.Value.R, target.Value.G, target.Value.B } : null,
+                                dominantRgb = dominantSample.HasValue ? new int[] { dominantSample.Value.R, dominantSample.Value.G, dominantSample.Value.B } : null,
+                                meanRgb = meanSample.HasValue ? new int[] { meanSample.Value.R, meanSample.Value.G, meanSample.Value.B } : null,
                                 displayedRgb = displayed.HasValue ? new int[] { displayed.Value.R, displayed.Value.G, displayed.Value.B } : null,
+                                topColors = topColors.Select(b => new { name = b.Name, pct = b.Pct, avgRgb = b.AvgRgb }).ToArray(),
                                 openRgbConnected = openRgb.IsConnected,
                                 hi75Connected = hi75.IsConnected,
                                 updatedUtc = DateTimeOffset.UtcNow.ToString("O")

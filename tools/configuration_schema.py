@@ -158,6 +158,8 @@ MODULES = {
         field('capture.fps_idle', '静止帧率', 6, minimum=1, maximum=60),
         field('capture.threshold', '发色差阈值', 6, minimum=0, maximum=255),
         field('capture.region', '抓屏区域（空 / full / x,y,w,h）', ''),
+        field('process.color_mode', '取色算法', 'dominant', choices=['dominant', 'mean'],
+              help='dominant 按主色调聚类取色（避免红蓝混成紫）；mean 为整屏加权均值。'),
         field('process.ema_alpha', 'EMA 系数', .18, minimum=.001, maximum=1),
         field('process.min_brightness', '最低有效亮度', 22, minimum=0, maximum=255),
         field('process.min_valid_ratio', '最低有效像素比例', .12, minimum=0, maximum=1),

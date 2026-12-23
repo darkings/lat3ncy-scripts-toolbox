@@ -13,6 +13,7 @@ threshold = 6            # 小色差也推，否则 lerp 的中间色发不出�
 region = ""              # ""=中心320x180, "full"=全屏, 或 "0,0,800,600"
 
 [process]
+color_mode = "dominant"  # dominant=主色调聚类（避免红蓝混紫） | mean=整屏加权均值
 ema_alpha = 0.18         # 越小越跟得慢、越顺（0.12~0.22）
 # 切场黑帧 / 暗灰 UI 直接丢弃，不改 EMA、不推灯
 min_brightness = 22

@@ -213,6 +213,7 @@ public static partial class ConfigurationBridgeService
                 IntF("capture.fps_idle", "静止帧率", 6, 1, 60),
                 IntF("capture.threshold", "发色差阈值", 6, 0, 255),
                 StrF("capture.region", "抓屏区域（空 / full / x,y,w,h）", ""),
+                StrF("process.color_mode", "取色算法", "dominant", ["dominant", "mean"], "dominant 按主色调聚类取色（避免红蓝混成紫）；mean 为整屏加权均值。"),
                 NumF("process.ema_alpha", "EMA 系数", 0.18, 0.001, 1),
                 IntF("process.min_brightness", "最低有效亮度", 22, 0, 255),
                 NumF("process.min_valid_ratio", "最低有效像素比例", 0.12, 0, 1),

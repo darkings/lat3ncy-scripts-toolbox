@@ -846,6 +846,13 @@ internal static class Program
             case "devices":
                 Console.WriteLine(svc.ListDevicesJson());
                 return 0;
+            case "inspect":
+            {
+                bool liveOnly = args.Contains("--live", StringComparer.OrdinalIgnoreCase);
+                string? backend = GetOption(args, "--backend");
+                Console.WriteLine(svc.InspectJson(liveOnly: liveOnly, backendOverride: backend));
+                return 0;
+            }
             case "bench":
             {
                 int frames = int.TryParse(GetOption(args, "--frames"), out int f) ? f : 20;

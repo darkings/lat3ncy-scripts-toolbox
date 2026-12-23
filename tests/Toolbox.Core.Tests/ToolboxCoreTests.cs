@@ -1937,6 +1937,102 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Equal("full", cfg.CaptureRegion);
     }
 
+    [Fact]
+    public void RgbAmbientMath_DominantModePicksRedOverMixedBlueWhileMeanBlendsPurple()
+    {
+        byte[] frame = new byte[100 * 3];
+        for (int i = 0; i < 55; i++)
+        {
+            frame[i * 3] = 220;
+            frame[i * 3 + 1] = 30;
+            frame[i * 3 + 2] = 30;
+        }
+        for (int i = 55; i < 100; i++)
+        {
+            frame[i * 3] = 40;
+            frame[i * 3 + 1] = 60;
+            frame[i * 3 + 2] = 190;
+        }
+
+        var (_, domRgb, _) = RgbAmbientMath.ProcessFrame(frame, 100, null, 1.0, 22.0, saturationBoost: 1.0, colorMode: "dominant");
+        var (_, meanRgb, _) = RgbAmbientMath.ProcessFrame(frame, 100, null, 1.0, 22.0, saturationBoost: 1.0, colorMode: "mean");
+
+        Assert.NotNull(domRgb);
+        Assert.NotNull(meanRgb);
+        Assert.True(domRgb!.Value.R > 180, $"Expected dominant R > 180, got {domRgb.Value}");
+        Assert.True(domRgb.Value.G < 50, $"Expected dominant G < 50, got {domRgb.Value}");
+        Assert.True(domRgb.Value.B < 50, $"Expected dominant B < 50, got {domRgb.Value}");
+        Assert.True(meanRgb!.Value.B > 90, $"Expected mean B > 90, got {meanRgb.Value}");
+    }
+
+    [Fact]
+    public void RgbAmbientMath_DominantModeWrapsRedHueAcross360AndFallsBackForNeutral()
+    {
+        byte[] wrapRed = new byte[100 * 3];
+        for (int i = 0; i < 50; i++)
+        {
+            wrapRed[i * 3] = 210;
+            wrapRed[i * 3 + 1] = 20;
+            wrapRed[i * 3 + 2] = 50; // ~345 deg
+        }
+        for (int i = 50; i < 100; i++)
+        {
+            wrapRed[i * 3] = 210;
+            wrapRed[i * 3 + 1] = 50;
+            wrapRed[i * 3 + 2] = 20; // ~15 deg
+        }
+
+        var (_, redRgb, _) = RgbAmbientMath.ProcessFrame(wrapRed, 100, null, 1.0, 22.0, saturationBoost: 1.0, colorMode: "dominant");
+        Assert.NotNull(redRgb);
+        Assert.True(redRgb!.Value.R > 190);
+        Assert.True(redRgb.Value.G < 50);
+        Assert.True(redRgb.Value.B < 50);
+
+        byte[] grey = new byte[100 * 3];
+        for (int i = 0; i < 100; i++)
+        {
+            grey[i * 3] = 160;
+            grey[i * 3 + 1] = 160;
+            grey[i * 3 + 2] = 160;
+        }
+        var (_, greyRgb, _) = RgbAmbientMath.ProcessFrame(grey, 100, null, 1.0, 22.0, saturationBoost: 1.0, colorMode: "dominant");
+        Assert.NotNull(greyRgb);
+        Assert.Equal(new RgbByteColor(160, 160, 160), greyRgb!.Value);
+    }
+
+    [Fact]
+    public void RgbAmbientMath_AnalyzeFrameHistogramAndConfigColorMode()
+    {
+        byte[] frame = new byte[100 * 3];
+        for (int i = 0; i < 50; i++) { frame[i * 3] = 220; frame[i * 3 + 1] = 20; frame[i * 3 + 2] = 20; }
+        for (int i = 50; i < 80; i++) { frame[i * 3] = 20; frame[i * 3 + 1] = 50; frame[i * 3 + 2] = 210; }
+        for (int i = 80; i < 100; i++) { frame[i * 3] = 5; frame[i * 3 + 1] = 5; frame[i * 3 + 2] = 5; }
+
+        var hist = RgbAmbientMath.AnalyzeFrameHistogram(frame, 100, 22.0, 5);
+        Assert.Equal(3, hist.Length);
+        Assert.Equal("Red", hist[0].Name);
+        Assert.Equal(50.0, hist[0].Pct);
+        Assert.Equal([220, 20, 20], hist[0].AvgRgb);
+        Assert.Equal("Blue", hist[1].Name);
+        Assert.Equal(30.0, hist[1].Pct);
+        Assert.Equal([20, 50, 210], hist[1].AvgRgb);
+        Assert.Equal("Dark", hist[2].Name);
+        Assert.Equal(20.0, hist[2].Pct);
+        Assert.Equal([5, 5, 5], hist[2].AvgRgb);
+
+        string meanPath = Path.Combine(_tempRoot, "rgb-mean.toml");
+        File.WriteAllText(meanPath, "[process]\ncolor_mode = \"mean\"\n");
+        Assert.Equal("mean", RgbConfig.LoadFromFile(meanPath).ColorMode);
+
+        string missingPath = Path.Combine(_tempRoot, "rgb-default.toml");
+        File.WriteAllText(missingPath, "[process]\nema_alpha = 0.2\n");
+        Assert.Equal("dominant", RgbConfig.LoadFromFile(missingPath).ColorMode);
+
+        string invalidPath = Path.Combine(_tempRoot, "rgb-invalid.toml");
+        File.WriteAllText(invalidPath, "[process]\ncolor_mode = \"bogus\"\n");
+        Assert.Equal("dominant", RgbConfig.LoadFromFile(invalidPath).ColorMode);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

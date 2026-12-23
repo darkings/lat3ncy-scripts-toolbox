@@ -40,7 +40,8 @@ public sealed record RgbConfig(
     bool AutoOff = false,
     double OffBrightness = 2.0,
     double OffHoldS = 8.0,
-    int CaptureMonitor = 1)
+    int CaptureMonitor = 1,
+    string ColorMode = "dominant")
 {
     private static readonly string[] DefaultMatch = ["gigabyte", "b550", "ds3h"];
 
@@ -66,6 +67,9 @@ public sealed record RgbConfig(
             zoneSizes["d_led1"] = 36;
             zoneSizes["d_led2"] = 36;
         }
+
+        string colorMode = doc.GetString("process.color_mode", "dominant").Trim().ToLowerInvariant();
+        if (colorMode is not ("dominant" or "mean")) colorMode = "dominant";
 
         return new RgbConfig(
             CaptureBackend: doc.GetString("capture.backend", "bitblt").Trim().ToLowerInvariant(),
@@ -100,7 +104,8 @@ public sealed record RgbConfig(
             AutoOff: doc.GetBool("process.auto_off", false),
             OffBrightness: Math.Clamp(doc.GetDouble("process.off_brightness", 2.0), 0.0, 255.0),
             OffHoldS: Math.Max(0.0, doc.GetDouble("process.off_hold_s", 8.0)),
-            CaptureMonitor: Math.Max(0, doc.GetInt("capture.monitor", 1)));
+            CaptureMonitor: Math.Max(0, doc.GetInt("capture.monitor", 1)),
+            ColorMode: colorMode);
     }
 
     private static Dictionary<string, int> ParseInlineZoneSizes(byte[] rawBytes)
@@ -136,6 +141,8 @@ public sealed record RgbConfig(
     }
 }
 
+public sealed record RgbColorBucket(string Name, double Pct, int[] AvgRgb);
+
 public static class RgbAmbientMath
 {
     public static RgbFloatColor ApplyGamma(RgbFloatColor rgb, double gamma)
@@ -150,7 +157,7 @@ public static class RgbAmbientMath
     }
 
     /// <summary>
-    /// Parity implementation of `tools/rgb/ambient.py:process_frame`.
+    /// Parity implementation of `tools/rgb/ambient.py:process_frame`, with optional dominant-hue clustering.
     /// </summary>
     public static (RgbFloatColor? Ema, RgbByteColor? Color, double Brightness) ProcessFrame(
         ReadOnlySpan<byte> rgb24Pixels,
@@ -161,7 +168,8 @@ public static class RgbAmbientMath
         double saturationBoost = 1.25,
         double gamma = 1.0,
         double minValidRatio = 0.12,
-        double snapDelta = 80.0)
+        double snapDelta = 80.0,
+        string colorMode = "dominant")
     {
         if (pixelCount <= 0 || rgb24Pixels.Length < pixelCount * 3)
             return (ema, null, 0.0);
@@ -186,6 +194,13 @@ public static class RgbAmbientMath
         int minValid = Math.Max(8, (int)(pixelCount * minValidRatio));
         int validCount = 0;
         double sumR = 0.0, sumG = 0.0, sumB = 0.0, weightSum = 0.0;
+        bool useDominant = !string.Equals(colorMode, "mean", StringComparison.OrdinalIgnoreCase);
+        Span<double> binW = stackalloc double[24];
+        Span<double> binR = stackalloc double[24];
+        Span<double> binG = stackalloc double[24];
+        Span<double> binB = stackalloc double[24];
+        Span<int> binCount = stackalloc int[24];
+        double achromW = 0.0;
 
         for (int i = 0; i < pixelCount; i++)
         {
@@ -205,12 +220,57 @@ public static class RgbAmbientMath
             sumG += g * w;
             sumB += b * w;
             weightSum += w;
+
+            if (useDominant)
+            {
+                if (sat < 0.18)
+                {
+                    achromW += w;
+                }
+                else
+                {
+                    double h = ComputeHueDegrees(r, g, b, mx, mn);
+                    int bin = Math.Clamp(((int)Math.Floor(h / 15.0)) % 24, 0, 23);
+                    double val = mx / 255.0;
+                    double cw = (0.35 + Math.Pow(sat, 1.4)) * (0.4 + 0.6 * val);
+                    binW[bin] += cw;
+                    binR[bin] += r * cw;
+                    binG[bin] += g * cw;
+                    binB[bin] += b * cw;
+                    binCount[bin]++;
+                }
+            }
         }
 
         if (validCount < minValid || weightSum <= 0.0)
             return (ema, null, brightness);
 
         var mean = new RgbFloatColor(sumR / weightSum, sumG / weightSum, sumB / weightSum);
+        if (useDominant)
+        {
+            double bestW = 0.0, bestR = 0.0, bestG = 0.0, bestB = 0.0;
+            int bestCount = 0;
+            for (int b = 0; b < 24; b++)
+            {
+                int prev = (b + 23) % 24;
+                int next = (b + 1) % 24;
+                double ww = binW[prev] + binW[b] + binW[next];
+                if (ww > bestW)
+                {
+                    bestW = ww;
+                    bestR = binR[prev] + binR[b] + binR[next];
+                    bestG = binG[prev] + binG[b] + binG[next];
+                    bestB = binB[prev] + binB[b] + binB[next];
+                    bestCount = binCount[prev] + binCount[b] + binCount[next];
+                }
+            }
+
+            if (bestW > 0.0 && bestW >= achromW * 0.35 && bestCount >= Math.Max(4, (int)(validCount * 0.06)))
+            {
+                mean = new RgbFloatColor(bestR / bestW, bestG / bestW, bestB / bestW);
+            }
+        }
+
         mean = ApplyGamma(mean, gamma);
         double meanLuma = (mean.R + mean.G + mean.B) / 3.0;
         double meanMax = Math.Max(mean.R, Math.Max(mean.G, mean.B));
@@ -245,6 +305,90 @@ public static class RgbAmbientMath
             (byte)Math.Clamp((int)Math.Round(nextEma.G, MidpointRounding.ToEven), 0, 255),
             (byte)Math.Clamp((int)Math.Round(nextEma.B, MidpointRounding.ToEven), 0, 255));
         return (nextEma, result, brightness);
+    }
+
+    public static double ComputeHueDegrees(double r, double g, double b, double mx, double mn)
+    {
+        double delta = mx - mn;
+        if (delta <= 1e-9) return 0.0;
+        double h;
+        if (mx == r) h = ((g - b) / delta) % 6.0;
+        else if (mx == g) h = ((b - r) / delta) + 2.0;
+        else h = ((r - g) / delta) + 4.0;
+        h *= 60.0;
+        if (h < 0.0) h += 360.0;
+        return h >= 360.0 ? h - 360.0 : h;
+    }
+
+    public static RgbColorBucket[] AnalyzeFrameHistogram(
+        ReadOnlySpan<byte> rgb24Pixels,
+        int pixelCount,
+        double minBrightness,
+        int topN = 5)
+    {
+        if (pixelCount <= 0 || rgb24Pixels.Length < pixelCount * 3 || topN <= 0)
+            return [];
+
+        string[] names = ["Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Magenta", "Neutral", "Dark"];
+        Span<int> counts = stackalloc int[10];
+        Span<double> sumR = stackalloc double[10];
+        Span<double> sumG = stackalloc double[10];
+        Span<double> sumB = stackalloc double[10];
+
+        for (int i = 0; i < pixelCount; i++)
+        {
+            int o = i * 3;
+            double r = rgb24Pixels[o];
+            double g = rgb24Pixels[o + 1];
+            double b = rgb24Pixels[o + 2];
+            double luma = (r + g + b) / 3.0;
+            double mx = Math.Max(r, Math.Max(g, b));
+            double mn = Math.Min(r, Math.Min(g, b));
+            double sat = (mx - mn) / (mx + 1.0);
+
+            int idx;
+            if (Math.Max(luma, mx * 0.5) < minBrightness)
+                idx = 9; // Dark
+            else if (sat < 0.18)
+                idx = 8; // Neutral
+            else
+            {
+                double h = ComputeHueDegrees(r, g, b, mx, mn);
+                if (h < 18.0 || h >= 340.0) idx = 0; // Red
+                else if (h < 42.0) idx = 1; // Orange
+                else if (h < 70.0) idx = 2; // Yellow
+                else if (h < 160.0) idx = 3; // Green
+                else if (h < 200.0) idx = 4; // Cyan
+                else if (h < 255.0) idx = 5; // Blue
+                else if (h < 295.0) idx = 6; // Purple
+                else idx = 7; // Magenta
+            }
+
+            counts[idx]++;
+            sumR[idx] += r;
+            sumG[idx] += g;
+            sumB[idx] += b;
+        }
+
+        var buckets = new List<RgbColorBucket>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            if (counts[i] == 0) continue;
+            double pct = Math.Round(counts[i] * 100.0 / pixelCount, 1);
+            int[] avg =
+            [
+                (int)Math.Round(sumR[i] / counts[i], MidpointRounding.ToEven),
+                (int)Math.Round(sumG[i] / counts[i], MidpointRounding.ToEven),
+                (int)Math.Round(sumB[i] / counts[i], MidpointRounding.ToEven)
+            ];
+            buckets.Add(new RgbColorBucket(names[i], pct, avg));
+        }
+
+        return buckets
+            .OrderByDescending(b => b.Pct)
+            .ThenBy(b => b.Name, StringComparer.Ordinal)
+            .Take(topN)
+            .ToArray();
     }
 
     public static double ColorDelta(RgbByteColor? a, RgbByteColor? b)

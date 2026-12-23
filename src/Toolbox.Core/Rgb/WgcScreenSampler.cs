@@ -43,12 +43,14 @@ public sealed unsafe class WgcScreenSampler : IScreenSampler
     private int _width;
     private int _height;
     private byte[] _rgbBuffer;
+    private int _effectiveStep;
     private int _lastPixelCount;
     private bool _hasFrame;
     private bool _disposed;
 
     public string BackendName => "wgc";
-    public int PixelCount => _lastPixelCount > 0 ? _lastPixelCount : Math.Max(1, ((_width + _step - 1) / _step) * ((_height + _step - 1) / _step));
+    public int PixelCount => _lastPixelCount > 0 ? _lastPixelCount : Math.Max(1, ((_width + _effectiveStep - 1) / _effectiveStep) * ((_height + _effectiveStep - 1) / _effectiveStep));
+    public CaptureGeometry Geometry { get; private set; } = new(0, 0, 0, 0, 0, 0);
 
     public static bool IsSupported()
     {
@@ -62,13 +64,15 @@ public sealed unsafe class WgcScreenSampler : IScreenSampler
         }
     }
 
-    public WgcScreenSampler(string region = "", int sampleStep = 8)
+    public WgcScreenSampler(string region = "", int sampleStep = 8, int monitor = 1)
     {
+        ScreenSampler.EnsurePerMonitorDpiAwareness();
         if (!IsSupported())
             throw new PlatformNotSupportedException("Windows.Graphics.Capture is not supported in this environment.");
 
         _region = region ?? "";
         _step = Math.Max(1, sampleStep);
+        _effectiveStep = _step;
         _rgbBuffer = [];
 
         try
@@ -98,7 +102,9 @@ public sealed unsafe class WgcScreenSampler : IScreenSampler
                 if (winrtDeviceAbi != IntPtr.Zero) Marshal.Release(winrtDeviceAbi);
             }
 
-            IntPtr hMonitor = MonitorFromPoint(default, MonitorDefaultToPrimary);
+            IntPtr hMonitor = ScreenSampler.GetMonitorByIndex(monitor);
+            if (hMonitor == IntPtr.Zero)
+                hMonitor = MonitorFromPoint(default, MonitorDefaultToPrimary);
             if (hMonitor == IntPtr.Zero)
                 throw new InvalidOperationException("MonitorFromPoint returned null.");
 
@@ -145,9 +151,13 @@ public sealed unsafe class WgcScreenSampler : IScreenSampler
 
     private void UpdateCropRegion(SizeInt32 size)
     {
-        (_x, _y, _width, _height) = ScreenSampler.ComputeRegion(_region, Math.Max(1, size.Width), Math.Max(1, size.Height));
-        int outW = Math.Max(1, (_width + _step - 1) / _step);
-        int outH = Math.Max(1, (_height + _step - 1) / _step);
+        int sw = Math.Max(1, size.Width);
+        int sh = Math.Max(1, size.Height);
+        (_x, _y, _width, _height) = ScreenSampler.ComputeRegion(_region, sw, sh);
+        Geometry = new CaptureGeometry(sw, sh, _x, _y, _width, _height);
+        _effectiveStep = Math.Max(_step, Math.Max(_width / 64, _height / 36));
+        int outW = Math.Max(1, (_width + _effectiveStep - 1) / _effectiveStep);
+        int outH = Math.Max(1, (_height + _effectiveStep - 1) / _effectiveStep);
         int needed = outW * outH * 3;
         if (_rgbBuffer.Length != needed)
             _rgbBuffer = new byte[needed];
@@ -205,10 +215,10 @@ public sealed unsafe class WgcScreenSampler : IScreenSampler
                 int maxCols = Math.Min(_width, Math.Max(0, plane.Width - _x));
                 int dst = 0;
 
-                for (int row = 0; row < maxRows; row += _step)
+                for (int row = 0; row < maxRows; row += _effectiveStep)
                 {
                     long rowOffset = (long)plane.StartIndex + (long)(_y + row) * plane.Stride;
-                    for (int col = 0; col < maxCols; col += _step)
+                    for (int col = 0; col < maxCols; col += _effectiveStep)
                     {
                         long src = rowOffset + (long)(_x + col) * 4;
                         if (src < 0 || src + 2 >= capacity || dst + 2 >= _rgbBuffer.Length)
@@ -329,12 +339,12 @@ public static class ScreenSamplerFactory
         {
             try
             {
-                return new WgcScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+                return new WgcScreenSampler(cfg.CaptureRegion, cfg.SampleStep, cfg.CaptureMonitor);
             }
             catch (Exception ex) when (!strict)
             {
                 Console.Error.WriteLine($"WARN|wgc-fallback-bitblt|{ex.GetType().Name}|{ex.Message}");
-                return new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+                return new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep, cfg.CaptureMonitor);
             }
         }
 
@@ -342,15 +352,15 @@ public static class ScreenSamplerFactory
         {
             try
             {
-                return new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+                return new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep, cfg.CaptureMonitor);
             }
             catch (Exception ex) when (!strict)
             {
                 Console.Error.WriteLine($"WARN|bitblt-fallback-wgc|{ex.GetType().Name}|{ex.Message}");
-                return new WgcScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+                return new WgcScreenSampler(cfg.CaptureRegion, cfg.SampleStep, cfg.CaptureMonitor);
             }
         }
 
-        return new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep);
+        return new ScreenSampler(cfg.CaptureRegion, cfg.SampleStep, cfg.CaptureMonitor);
     }
 }

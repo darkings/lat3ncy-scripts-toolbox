@@ -1892,6 +1892,51 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Null(darkSince);
     }
 
+    [Fact]
+    public void RgbAmbientMath_PreservesDarkRichRedWhileFilteringDarkGrey()
+    {
+        byte[] darkRed = new byte[100 * 3];
+        byte[] darkGrey = new byte[100 * 3];
+        for (int i = 0; i < 100; i++)
+        {
+            darkRed[i * 3] = 56;
+            darkRed[i * 3 + 1] = 4;
+            darkRed[i * 3 + 2] = 4;
+
+            darkGrey[i * 3] = 18;
+            darkGrey[i * 3 + 1] = 18;
+            darkGrey[i * 3 + 2] = 18;
+        }
+
+        var (redEma, redRgb, _) = RgbAmbientMath.ProcessFrame(darkRed, 100, null, 0.18, 22.0, saturationBoost: 1.0);
+        Assert.NotNull(redRgb);
+        Assert.True(redRgb!.Value.R > 50);
+        Assert.True(redRgb.Value.G < 15);
+        Assert.True(redRgb.Value.B < 15);
+
+        var (greyEma, greyRgb, _) = RgbAmbientMath.ProcessFrame(darkGrey, 100, redEma, 0.18, 22.0, saturationBoost: 1.0);
+        Assert.Null(greyRgb);
+        Assert.Equal(redEma, greyEma);
+    }
+
+    [Fact]
+    public void ScreenSampler_ComputeSampleGridBoundsFullScreen()
+    {
+        var (fullW, fullH) = ScreenSampler.ComputeSampleGrid(2560, 1440, 8);
+        Assert.InRange(fullW, 1, 64);
+        Assert.InRange(fullH, 1, 36);
+        Assert.Equal((64, 36), (fullW, fullH));
+
+        var (smallW, smallH) = ScreenSampler.ComputeSampleGrid(320, 180, 8);
+        Assert.Equal((40, 23), (smallW, smallH));
+
+        string cfgPath = Path.Combine(_tempRoot, "rgb-monitor.toml");
+        File.WriteAllText(cfgPath, "[capture]\nmonitor = 2\nregion = \"full\"\n");
+        var cfg = RgbConfig.LoadFromFile(cfgPath);
+        Assert.Equal(2, cfg.CaptureMonitor);
+        Assert.Equal("full", cfg.CaptureRegion);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

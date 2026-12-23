@@ -19,6 +19,7 @@ public sealed class RgbAmbientService
 {
     public const string WriterMutexName = @"Global\Lat3ncyRgbHardwareWriter-v1";
     public const string DisabledFlagName = "rgb-disabled.flag";
+    public const string RgbStatusFileName = "rgb-status.json";
 
     private readonly string _repoRoot;
     private readonly string _rgbRoot;
@@ -128,6 +129,17 @@ public sealed class RgbAmbientService
         bool disabled = File.Exists(GetLightsDisabledFlagPath());
         bool writerBusy = IsWriterMutexHeld();
         var cfg = RgbConfig.Load(_repoRoot);
+        JsonElement? live = null;
+        string statusPath = Path.Combine(RepoLocator.GetLocalAppDataRoot(), RgbStatusFileName);
+        try
+        {
+            if (File.Exists(statusPath))
+            {
+                using var doc = JsonDocument.Parse(AtomicFile.ReadBytesBounded(statusPath, 8192));
+                live = doc.RootElement.Clone();
+            }
+        }
+        catch { }
         return JsonSerializer.Serialize(new
         {
             ok = true,
@@ -135,9 +147,12 @@ public sealed class RgbAmbientService
             lightsDisabled = disabled,
             writerBusy,
             captureBackend = cfg.CaptureBackend,
+            captureMonitor = cfg.CaptureMonitor,
+            captureRegion = cfg.CaptureRegion,
             wgcSupported = WgcScreenSampler.IsSupported(),
             configPath = _configPath,
-            rgbRoot = _rgbRoot
+            rgbRoot = _rgbRoot,
+            live
         });
     }
 
@@ -281,9 +296,12 @@ public sealed class RgbAmbientService
         RgbByteColor? lastActive = null;
         double lastChangeT = Environment.TickCount64 / 1000.0;
         double lastModuleCheckT = 0.0;
+        double lastStatusWriteT = 0.0;
+        bool wroteInitialStatus = false;
         bool moduleEnabled = true;
         double? darkSinceS = null;
         double deadlineT = maxSeconds > 0 ? lastChangeT + maxSeconds : double.MaxValue;
+        string statusPath = Path.Combine(RepoLocator.GetLocalAppDataRoot(), RgbStatusFileName);
 
         try
         {
@@ -335,6 +353,34 @@ public sealed class RgbAmbientService
                         displayed = next;
                     }
                     hi75.TickKeepalive();
+
+                    if ((!wroteInitialStatus && target.HasValue) || (t0 - lastStatusWriteT) >= cfg.LogIntervalS)
+                    {
+                        wroteInitialStatus = true;
+                        lastStatusWriteT = t0;
+                        try
+                        {
+                            var g = sampler.Geometry;
+                            string json = JsonSerializer.Serialize(new
+                            {
+                                backend = sampler.BackendName,
+                                monitor = cfg.CaptureMonitor,
+                                region = cfg.CaptureRegion,
+                                screenW = g.ScreenWidth,
+                                screenH = g.ScreenHeight,
+                                crop = $"{g.X},{g.Y},{g.Width},{g.Height}",
+                                pixelCount = px,
+                                brightness = Math.Round(br, 2),
+                                targetRgb = target.HasValue ? new int[] { target.Value.R, target.Value.G, target.Value.B } : null,
+                                displayedRgb = displayed.HasValue ? new int[] { displayed.Value.R, displayed.Value.G, displayed.Value.B } : null,
+                                openRgbConnected = openRgb.IsConnected,
+                                hi75Connected = hi75.IsConnected,
+                                updatedUtc = DateTimeOffset.UtcNow.ToString("O")
+                            });
+                            AtomicFile.WriteTextAtomic(statusPath, json);
+                        }
+                        catch { }
+                    }
                 }
                 catch
                 {

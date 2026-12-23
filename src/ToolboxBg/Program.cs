@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Lat3ncyToolbox.Core.Config;
 using Lat3ncyToolbox.Core.Ops;
 using Lat3ncyToolbox.Core.Rgb;
@@ -12,8 +13,13 @@ namespace Lat3ncyToolbox.Bg;
 /// </summary>
 internal static class Program
 {
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
     public static int Main(string[] args)
     {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
         string repo = RepoLocator.FindRepositoryRoot() ?? AppContext.BaseDirectory;
         if (args.Length == 0 || args[0].Equals("watchdog", StringComparison.OrdinalIgnoreCase))
             return new WatchdogService(repo).RunWatchdogCycle();

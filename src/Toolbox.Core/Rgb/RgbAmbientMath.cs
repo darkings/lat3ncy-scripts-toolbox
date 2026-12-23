@@ -39,7 +39,8 @@ public sealed record RgbConfig(
     double LogIntervalS,
     bool AutoOff = false,
     double OffBrightness = 2.0,
-    double OffHoldS = 8.0)
+    double OffHoldS = 8.0,
+    int CaptureMonitor = 1)
 {
     private static readonly string[] DefaultMatch = ["gigabyte", "b550", "ds3h"];
 
@@ -98,7 +99,8 @@ public sealed record RgbConfig(
             LogIntervalS: Math.Max(0.5, doc.GetDouble("behavior.log_interval", 5.0)),
             AutoOff: doc.GetBool("process.auto_off", false),
             OffBrightness: Math.Clamp(doc.GetDouble("process.off_brightness", 2.0), 0.0, 255.0),
-            OffHoldS: Math.Max(0.0, doc.GetDouble("process.off_hold_s", 8.0)));
+            OffHoldS: Math.Max(0.0, doc.GetDouble("process.off_hold_s", 8.0)),
+            CaptureMonitor: Math.Max(0, doc.GetInt("capture.monitor", 1)));
     }
 
     private static Dictionary<string, int> ParseInlineZoneSizes(byte[] rawBytes)
@@ -164,14 +166,21 @@ public static class RgbAmbientMath
         if (pixelCount <= 0 || rgb24Pixels.Length < pixelCount * 3)
             return (ema, null, 0.0);
 
-        double lumaSum = 0.0;
+        double lumaSum = 0.0, frameR = 0.0, frameG = 0.0, frameB = 0.0;
         for (int i = 0; i < pixelCount; i++)
         {
             int o = i * 3;
-            lumaSum += (rgb24Pixels[o] + rgb24Pixels[o + 1] + rgb24Pixels[o + 2]) / 3.0;
+            double r = rgb24Pixels[o];
+            double g = rgb24Pixels[o + 1];
+            double b = rgb24Pixels[o + 2];
+            frameR += r;
+            frameG += g;
+            frameB += b;
+            lumaSum += (r + g + b) / 3.0;
         }
         double brightness = lumaSum / pixelCount;
-        if (brightness < minBrightness)
+        double maxFrameChannelAvg = Math.Max(frameR, Math.Max(frameG, frameB)) / pixelCount;
+        if (Math.Max(brightness, maxFrameChannelAvg * 0.5) < minBrightness)
             return (ema, null, brightness);
 
         int minValid = Math.Max(8, (int)(pixelCount * minValidRatio));
@@ -185,11 +194,11 @@ public static class RgbAmbientMath
             double g = rgb24Pixels[o + 1];
             double b = rgb24Pixels[o + 2];
             double luma = (r + g + b) / 3.0;
-            if (luma < minBrightness) continue;
-
-            validCount++;
             double mx = Math.Max(r, Math.Max(g, b));
             double mn = Math.Min(r, Math.Min(g, b));
+            if (Math.Max(luma, mx * 0.5) < minBrightness) continue;
+
+            validCount++;
             double sat = (mx - mn) / (mx + 1.0);
             double w = 0.45 + Math.Pow(sat, 1.35);
             sumR += r * w;
@@ -203,7 +212,9 @@ public static class RgbAmbientMath
 
         var mean = new RgbFloatColor(sumR / weightSum, sumG / weightSum, sumB / weightSum);
         mean = ApplyGamma(mean, gamma);
-        if ((mean.R + mean.G + mean.B) / 3.0 < minBrightness)
+        double meanLuma = (mean.R + mean.G + mean.B) / 3.0;
+        double meanMax = Math.Max(mean.R, Math.Max(mean.G, mean.B));
+        if (Math.Max(meanLuma, meanMax * 0.5) < minBrightness)
             return (ema, null, brightness);
 
         if (Math.Abs(saturationBoost - 1.0) > 1e-6)

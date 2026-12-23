@@ -2,29 +2,36 @@ using System.Runtime.InteropServices;
 
 namespace Lat3ncyToolbox.Core.Rgb;
 
+public sealed record CaptureGeometry(int ScreenWidth, int ScreenHeight, int X, int Y, int Width, int Height);
+
 public interface IScreenSampler : IDisposable
 {
     string BackendName { get; }
     int PixelCount { get; }
+    CaptureGeometry Geometry { get; }
     (byte[] Rgb24, int PixelCount) Grab();
 }
 
 /// <summary>
-/// Zero-allocation Win32 GDI BitBlt screen sampler reusing a fixed region buffer.
-/// Default region is the centered 320x180 area of the primary monitor with stride 8 (~40x23 pixels).
+/// Zero-allocation Win32 GDI screen sampler with Per-Monitor DPI awareness, monitor selection,
+/// hardware-friendly StretchBlt downscaling for large/full regions, and spec-compliant GetDIBits.
 /// </summary>
 public sealed class ScreenSampler : IScreenSampler
 {
     private const int Srccopy = 0x00CC0020;
+    private const int ColorOnColor = 3;
     private const int SmCxScreen = 0;
     private const int SmCyScreen = 1;
+    private const int SmXVirtualScreen = 76;
+    private const int SmYVirtualScreen = 77;
+    private const int SmCxVirtualScreen = 78;
+    private const int SmCyVirtualScreen = 79;
     private const uint DibRgbColors = 0;
 
-    private readonly int _x;
-    private readonly int _y;
+    private readonly int _srcX;
+    private readonly int _srcY;
     private readonly int _width;
     private readonly int _height;
-    private readonly int _step;
     private readonly int _outW;
     private readonly int _outH;
     private readonly byte[] _bgraBuffer;
@@ -39,6 +46,12 @@ public sealed class ScreenSampler : IScreenSampler
 
     public string BackendName => "bitblt";
     public int PixelCount => _outW * _outH;
+    public CaptureGeometry Geometry { get; }
+
+    public static void EnsurePerMonitorDpiAwareness()
+    {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+    }
 
     public static (int X, int Y, int Width, int Height) ComputeRegion(string region, int screenWidth, int screenHeight)
     {
@@ -71,23 +84,106 @@ public sealed class ScreenSampler : IScreenSampler
         return ((sw - dw) / 2, (sh - dh) / 2, dw, dh);
     }
 
-    public ScreenSampler(string region = "", int sampleStep = 8)
+    public static (int OutW, int OutH) ComputeSampleGrid(int width, int height, int sampleStep, int maxDim = 64)
     {
-        _step = Math.Max(1, sampleStep);
-        int sw = Math.Max(1, GetSystemMetrics(SmCxScreen));
-        int sh = Math.Max(1, GetSystemMetrics(SmCyScreen));
-        (_x, _y, _width, _height) = ComputeRegion(region, sw, sh);
+        int w = Math.Max(1, width);
+        int h = Math.Max(1, height);
+        int step = Math.Max(1, sampleStep);
+        int cap = Math.Max(1, maxDim);
 
-        _outW = Math.Max(1, (_width + _step - 1) / _step);
-        _outH = Math.Max(1, (_height + _step - 1) / _step);
-        _bgraBuffer = new byte[_width * _height * 4];
+        int outW = Math.Max(1, (w + step - 1) / step);
+        int outH = Math.Max(1, (h + step - 1) / step);
+        int largest = Math.Max(outW, outH);
+        if (largest > cap)
+        {
+            double scale = (double)cap / largest;
+            outW = Math.Max(1, (int)Math.Round(outW * scale));
+            outH = Math.Max(1, (int)Math.Round(outH * scale));
+        }
+        return (outW, outH);
+    }
+
+    internal static List<(IntPtr Handle, int X, int Y, int Width, int Height, bool IsPrimary)> EnumerateMonitors()
+    {
+        var list = new List<(IntPtr, int, int, int, int, bool)>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref Rect _, IntPtr _) =>
+        {
+            var mi = new MonitorInfo { CbSize = (uint)Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfoW(hMon, ref mi))
+            {
+                int w = Math.Max(1, mi.RcMonitor.Right - mi.RcMonitor.Left);
+                int h = Math.Max(1, mi.RcMonitor.Bottom - mi.RcMonitor.Top);
+                bool isPrimary = (mi.DwFlags & 1u) != 0;
+                list.Add((hMon, mi.RcMonitor.Left, mi.RcMonitor.Top, w, h, isPrimary));
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    internal static IntPtr GetMonitorByIndex(int monitorIndex)
+    {
+        var monitors = EnumerateMonitors();
+        if (monitors.Count > 0)
+        {
+            if (monitorIndex >= 2 && monitorIndex - 1 < monitors.Count)
+                return monitors[monitorIndex - 1].Handle;
+            var primary = monitors.FirstOrDefault(m => m.IsPrimary);
+            if (primary.Handle != IntPtr.Zero) return primary.Handle;
+            return monitors[0].Handle;
+        }
+        return IntPtr.Zero;
+    }
+
+    private static (int X, int Y, int Width, int Height) GetMonitorBounds(int monitorIndex)
+    {
+        if (monitorIndex == 0)
+        {
+            int vx = GetSystemMetrics(SmXVirtualScreen);
+            int vy = GetSystemMetrics(SmYVirtualScreen);
+            int vw = Math.Max(1, GetSystemMetrics(SmCxVirtualScreen));
+            int vh = Math.Max(1, GetSystemMetrics(SmCyVirtualScreen));
+            return (vx, vy, vw, vh);
+        }
+
+        var monitors = EnumerateMonitors();
+        if (monitors.Count > 0)
+        {
+            if (monitorIndex >= 2 && monitorIndex - 1 < monitors.Count)
+            {
+                var m = monitors[monitorIndex - 1];
+                return (m.X, m.Y, m.Width, m.Height);
+            }
+            var primary = monitors.FirstOrDefault(m => m.IsPrimary);
+            if (primary.Handle != IntPtr.Zero)
+                return (primary.X, primary.Y, primary.Width, primary.Height);
+            return (monitors[0].X, monitors[0].Y, monitors[0].Width, monitors[0].Height);
+        }
+
+        return (0, 0, Math.Max(1, GetSystemMetrics(SmCxScreen)), Math.Max(1, GetSystemMetrics(SmCyScreen)));
+    }
+
+    public ScreenSampler(string region = "", int sampleStep = 8, int monitor = 1)
+    {
+        EnsurePerMonitorDpiAwareness();
+        var (monX, monY, monW, monH) = GetMonitorBounds(monitor);
+        var (relX, relY, width, height) = ComputeRegion(region, monW, monH);
+
+        _srcX = monX + relX;
+        _srcY = monY + relY;
+        _width = width;
+        _height = height;
+        (_outW, _outH) = ComputeSampleGrid(_width, _height, sampleStep);
+        Geometry = new CaptureGeometry(monW, monH, _srcX, _srcY, _width, _height);
+
+        _bgraBuffer = new byte[_outW * _outH * 4];
         _rgbBuffer = new byte[_outW * _outH * 3];
 
         _bmiHeader = new BitmapInfoHeader
         {
             BiSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-            BiWidth = _width,
-            BiHeight = -_height, // top-down DIB
+            BiWidth = _outW,
+            BiHeight = -_outH, // top-down DIB
             BiPlanes = 1,
             BiBitCount = 32,
             BiCompression = 0 // BI_RGB
@@ -97,38 +193,51 @@ public sealed class ScreenSampler : IScreenSampler
         if (_screenDc == IntPtr.Zero)
             throw new InvalidOperationException("GetDC failed");
         _memDc = CreateCompatibleDC(_screenDc);
-        _bitmap = CreateCompatibleBitmap(_screenDc, _width, _height);
+        _bitmap = CreateCompatibleBitmap(_screenDc, _outW, _outH);
         if (_memDc == IntPtr.Zero || _bitmap == IntPtr.Zero)
         {
             Dispose();
             throw new InvalidOperationException("CreateCompatibleDC/Bitmap failed");
         }
         _oldBitmap = SelectObject(_memDc, _bitmap);
+        SetStretchBltMode(_memDc, ColorOnColor);
     }
 
     public (byte[] Rgb24, int PixelCount) Grab()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(ScreenSampler));
-        if (!BitBlt(_memDc, 0, 0, _width, _height, _screenDc, _x, _y, Srccopy))
-            throw new InvalidOperationException("BitBlt capture failed (no interactive desktop?)");
 
-        int lines = GetDIBits(_memDc, _bitmap, 0, (uint)_height, _bgraBuffer, ref _bmiHeader, DibRgbColors);
+        bool copied = (_outW == _width && _outH == _height)
+            ? BitBlt(_memDc, 0, 0, _outW, _outH, _screenDc, _srcX, _srcY, Srccopy)
+            : StretchBlt(_memDc, 0, 0, _outW, _outH, _screenDc, _srcX, _srcY, _width, _height, Srccopy);
+        if (!copied)
+            throw new InvalidOperationException("GDI screen capture failed (no interactive desktop?)");
+
+        // Per Win32 contract, deselect the bitmap from the memory DC before calling GetDIBits.
+        IntPtr prev = SelectObject(_memDc, _oldBitmap);
+        int lines;
+        try
+        {
+            lines = GetDIBits(_memDc, _bitmap, 0, (uint)_outH, _bgraBuffer, ref _bmiHeader, DibRgbColors);
+        }
+        finally
+        {
+            if (prev != IntPtr.Zero)
+                SelectObject(_memDc, prev);
+        }
         if (lines <= 0)
             throw new InvalidOperationException("GetDIBits failed");
 
+        int totalPixels = _outW * _outH;
         int dst = 0;
-        for (int row = 0; row < _height; row += _step)
+        for (int i = 0; i < totalPixels; i++)
         {
-            int rowBase = row * _width * 4;
-            for (int col = 0; col < _width; col += _step)
-            {
-                int src = rowBase + col * 4;
-                _rgbBuffer[dst++] = _bgraBuffer[src + 2]; // R
-                _rgbBuffer[dst++] = _bgraBuffer[src + 1]; // G
-                _rgbBuffer[dst++] = _bgraBuffer[src];     // B
-            }
+            int src = i * 4;
+            _rgbBuffer[dst++] = _bgraBuffer[src + 2]; // R
+            _rgbBuffer[dst++] = _bgraBuffer[src + 1]; // G
+            _rgbBuffer[dst++] = _bgraBuffer[src];     // B
         }
-        return (_rgbBuffer, dst / 3);
+        return (_rgbBuffer, totalPixels);
     }
 
     public void Dispose()
@@ -146,6 +255,24 @@ public sealed class ScreenSampler : IScreenSampler
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public uint CbSize;
+        public Rect RcMonitor;
+        public Rect RcWork;
+        public uint DwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct BitmapInfoHeader
     {
         public uint BiSize;
@@ -160,6 +287,20 @@ public sealed class ScreenSampler : IScreenSampler
         public uint BiClrUsed;
         public uint BiClrImportant;
     }
+
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MonitorInfo lpmi);
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
@@ -180,8 +321,15 @@ public sealed class ScreenSampler : IScreenSampler
     private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObject);
 
     [DllImport("gdi32.dll")]
+    private static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, int rop);
 
     [DllImport("gdi32.dll")]
     private static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint lines, byte[] bits, ref BitmapInfoHeader bmi, uint usage);

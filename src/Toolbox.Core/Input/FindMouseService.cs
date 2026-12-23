@@ -249,10 +249,27 @@ public sealed class FindMouseService : IDisposable
         catch { }
         _paused = !findMouseEnabled;
 
-        var mutex = new Mutex(true, $"Local\\Lat3ncyFindMouseHost-{repoHash}", out bool created);
-        if (!created)
+        string mutexName = $"Local\\Lat3ncyFindMouseHost-{repoHash}";
+        var mutex = new Mutex(true, mutexName, out bool created);
+        if (!created && hostedInHud)
         {
             mutex.Dispose();
+            TryStopStandalonePipe(_pipeName);
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                Thread.Sleep(100);
+                var retry = new Mutex(true, mutexName, out created);
+                if (created)
+                {
+                    mutex = retry;
+                    break;
+                }
+                retry.Dispose();
+            }
+        }
+        if (!created)
+        {
+            if (!_hostedInHud) mutex.Dispose();
             IsActive = false;
             return;
         }
@@ -274,6 +291,33 @@ public sealed class FindMouseService : IDisposable
             Name = "FindMousePipe"
         };
         _pipeThread.Start();
+    }
+
+    private static void TryStopStandalonePipe(string pipeName)
+    {
+        try
+        {
+            string status;
+            using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
+            {
+                client.Connect(300);
+                byte[] cmd = Encoding.UTF8.GetBytes("status\n");
+                client.Write(cmd, 0, cmd.Length);
+                client.Flush();
+                byte[] buf = new byte[256];
+                int n = client.Read(buf, 0, buf.Length);
+                status = n > 0 ? Encoding.UTF8.GetString(buf, 0, n) : "";
+            }
+            if (status.Contains("hosted=1", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            using var stopClient = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
+            stopClient.Connect(300);
+            byte[] stopCmd = Encoding.UTF8.GetBytes("stop\n");
+            stopClient.Write(stopCmd, 0, stopCmd.Length);
+            stopClient.Flush();
+        }
+        catch { }
     }
 
     private void ServeNamedPipe()

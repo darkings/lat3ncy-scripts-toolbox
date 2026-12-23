@@ -34,7 +34,7 @@ class FindMouse {
         this.StartCallback := ObjBindMethod(this, "Start")
         this.WatchCallback := ObjBindMethod(this, "WatchHelper")
         if !IsSet(IsToolboxTestMode) || !IsToolboxTestMode()
-            SetTimer(this.StartCallback, -1)
+            SetTimer(this.StartCallback, -1500)
     }
 
     static Start(*) {
@@ -87,8 +87,16 @@ class FindMouse {
             if this.PipeOpen()
                 return
             this.HostedInHud := false
-        } else if (this.HelperPid && ProcessExist(this.HelperPid)) {
-            return
+        } else {
+            if this.IsHostedPipeAlive() {
+                this.HostedInHud := true
+                this.UseNativeHost := true
+                this.HelperPid := 0
+                this.SendPipe("resume")
+                return
+            }
+            if (this.HelperPid && ProcessExist(this.HelperPid))
+                return
         }
         this.ReapOrphanSizer()
         if this.EnsureSizer()

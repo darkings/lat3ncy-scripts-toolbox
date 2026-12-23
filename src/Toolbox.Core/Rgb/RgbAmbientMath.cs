@@ -41,7 +41,8 @@ public sealed record RgbConfig(
     double OffBrightness = 2.0,
     double OffHoldS = 8.0,
     int CaptureMonitor = 1,
-    string ColorMode = "dominant")
+    string ColorMode = "dominant",
+    double BrightnessLiftPeak = 210.0)
 {
     private static readonly string[] DefaultMatch = ["gigabyte", "b550", "ds3h"];
 
@@ -82,8 +83,8 @@ public sealed record RgbConfig(
             MinBrightness: Math.Clamp(doc.GetDouble("process.min_brightness", 22.0), 0.0, 255.0),
             MinValidRatio: Math.Clamp(doc.GetDouble("process.min_valid_ratio", 0.12), 0.0, 1.0),
             SnapDelta: Math.Max(0.0, doc.GetDouble("process.snap_delta", 80.0)),
-            Gamma: doc.GetDouble("process.gamma", 1.0),
-            SaturationBoost: Math.Max(0.0, doc.GetDouble("process.saturation_boost", 1.25)),
+            Gamma: doc.GetDouble("process.gamma", 0.80),
+            SaturationBoost: Math.Max(0.0, doc.GetDouble("process.saturation_boost", 1.05)),
             LerpAlpha: Math.Clamp(doc.GetDouble("process.lerp_alpha", 0.50), 0.05, 1.0),
             OpenRgbEnabled: doc.GetBool("openrgb.enabled", true),
             OpenRgbBrightness: Math.Clamp(doc.GetInt("openrgb.brightness", 100), 0, 100),
@@ -105,7 +106,8 @@ public sealed record RgbConfig(
             OffBrightness: Math.Clamp(doc.GetDouble("process.off_brightness", 2.0), 0.0, 255.0),
             OffHoldS: Math.Max(0.0, doc.GetDouble("process.off_hold_s", 8.0)),
             CaptureMonitor: Math.Max(0, doc.GetInt("capture.monitor", 1)),
-            ColorMode: colorMode);
+            ColorMode: colorMode,
+            BrightnessLiftPeak: Math.Clamp(doc.GetDouble("process.brightness_lift_peak", 210.0), 0.0, 255.0));
     }
 
     private static Dictionary<string, int> ParseInlineZoneSizes(byte[] rawBytes)
@@ -156,6 +158,18 @@ public static class RgbAmbientMath
             Math.Clamp(Math.Pow(Math.Clamp(rgb.B / 255.0, 0.0, 1.0), inv) * 255.0, 0.0, 255.0));
     }
 
+    public static RgbFloatColor ApplyBrightnessLift(RgbFloatColor rgb, double targetPeak, double maxGain = 2.5)
+    {
+        if (targetPeak <= 0.0) return rgb;
+        double mx = Math.Max(rgb.R, Math.Max(rgb.G, rgb.B));
+        if (mx <= 1e-6 || mx >= targetPeak) return rgb;
+        double gain = Math.Min(Math.Max(1.0, maxGain), targetPeak / mx);
+        return new RgbFloatColor(
+            Math.Clamp(rgb.R * gain, 0.0, 255.0),
+            Math.Clamp(rgb.G * gain, 0.0, 255.0),
+            Math.Clamp(rgb.B * gain, 0.0, 255.0));
+    }
+
     /// <summary>
     /// Parity implementation of `tools/rgb/ambient.py:process_frame`, with optional dominant-hue clustering.
     /// </summary>
@@ -169,7 +183,8 @@ public static class RgbAmbientMath
         double gamma = 1.0,
         double minValidRatio = 0.12,
         double snapDelta = 80.0,
-        string colorMode = "dominant")
+        string colorMode = "dominant",
+        double brightnessLiftPeak = 0.0)
     {
         if (pixelCount <= 0 || rgb24Pixels.Length < pixelCount * 3)
             return (ema, null, 0.0);
@@ -271,11 +286,12 @@ public static class RgbAmbientMath
             }
         }
 
-        mean = ApplyGamma(mean, gamma);
         double meanLuma = (mean.R + mean.G + mean.B) / 3.0;
         double meanMax = Math.Max(mean.R, Math.Max(mean.G, mean.B));
         if (Math.Max(meanLuma, meanMax * 0.5) < minBrightness)
             return (ema, null, brightness);
+
+        mean = ApplyGamma(mean, gamma);
 
         if (Math.Abs(saturationBoost - 1.0) > 1e-6)
         {
@@ -285,6 +301,8 @@ public static class RgbAmbientMath
                 Math.Clamp(rec709 + (mean.G - rec709) * saturationBoost, 0.0, 255.0),
                 Math.Clamp(rec709 + (mean.B - rec709) * saturationBoost, 0.0, 255.0));
         }
+
+        mean = ApplyBrightnessLift(mean, brightnessLiftPeak);
 
         RgbFloatColor nextEma;
         if (!ema.HasValue || ColorDelta(mean, ema.Value) >= snapDelta)

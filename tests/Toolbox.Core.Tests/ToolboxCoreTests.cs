@@ -2033,6 +2033,45 @@ public sealed class ToolboxCoreTests : IDisposable
         Assert.Equal("dominant", RgbConfig.LoadFromFile(invalidPath).ColorMode);
     }
 
+    [Fact]
+    public void RgbAmbientMath_BrightnessLiftAndLedGammaKeepRedPureWithoutPinkWashout()
+    {
+        byte[] red = new byte[100 * 3];
+        byte[] darkRed = new byte[100 * 3];
+        for (int i = 0; i < 100; i++)
+        {
+            red[i * 3] = 160; red[i * 3 + 1] = 25; red[i * 3 + 2] = 25;
+            darkRed[i * 3] = 56; darkRed[i * 3 + 1] = 4; darkRed[i * 3 + 2] = 4;
+        }
+
+        var (_, pureRed, _) = RgbAmbientMath.ProcessFrame(
+            red, 100, null, 1.0, 22.0, saturationBoost: 1.05, gamma: 0.80, colorMode: "dominant", brightnessLiftPeak: 210.0);
+        Assert.NotNull(pureRed);
+        Assert.Equal(210, pureRed!.Value.R);
+        Assert.True(pureRed.Value.G < 30, $"Expected G < 30, got {pureRed.Value}");
+        Assert.True(pureRed.Value.B < 30, $"Expected B < 30, got {pureRed.Value}");
+
+        var (_, pinkRed, _) = RgbAmbientMath.ProcessFrame(
+            red, 100, null, 1.0, 22.0, saturationBoost: 1.05, gamma: 1.4, colorMode: "dominant", brightnessLiftPeak: 0.0);
+        Assert.NotNull(pinkRed);
+        Assert.True(pinkRed!.Value.G > 40, $"Expected high-gamma pink washout G > 40, got {pinkRed.Value}");
+
+        var (_, liftedDarkRed, _) = RgbAmbientMath.ProcessFrame(
+            darkRed, 100, null, 1.0, 22.0, saturationBoost: 1.05, gamma: 0.80, colorMode: "dominant", brightnessLiftPeak: 210.0);
+        Assert.NotNull(liftedDarkRed);
+        Assert.True(liftedDarkRed!.Value.R >= 90, $"Expected lifted dark red R >= 90, got {liftedDarkRed.Value}");
+        Assert.True(liftedDarkRed.Value.G <= 10, $"Expected lifted dark red G <= 10, got {liftedDarkRed.Value}");
+        Assert.True(liftedDarkRed.Value.B <= 10, $"Expected lifted dark red B <= 10, got {liftedDarkRed.Value}");
+
+        string customPath = Path.Combine(_tempRoot, "rgb-lift.toml");
+        File.WriteAllText(customPath, "[process]\nbrightness_lift_peak = 190\n");
+        Assert.Equal(190.0, RgbConfig.LoadFromFile(customPath).BrightnessLiftPeak);
+
+        string defaultPath = Path.Combine(_tempRoot, "rgb-lift-default.toml");
+        File.WriteAllText(defaultPath, "[process]\nema_alpha = 0.2\n");
+        Assert.Equal(210.0, RgbConfig.LoadFromFile(defaultPath).BrightnessLiftPeak);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

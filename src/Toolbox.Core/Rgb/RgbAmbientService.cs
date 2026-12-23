@@ -150,6 +150,7 @@ public sealed class RgbAmbientService
             captureMonitor = cfg.CaptureMonitor,
             captureRegion = cfg.CaptureRegion,
             colorMode = cfg.ColorMode,
+            brightnessLiftPeak = cfg.BrightnessLiftPeak,
             wgcSupported = WgcScreenSampler.IsSupported(),
             configPath = _configPath,
             rgbRoot = _rgbRoot,
@@ -186,9 +187,9 @@ public sealed class RgbAmbientService
         using var sampler = ScreenSamplerFactory.Create(cfg, backendOverride, strict: !string.IsNullOrWhiteSpace(backendOverride));
         var (buf, px) = sampler.Grab();
         var (_, dominantSample, br) = RgbAmbientMath.ProcessFrame(
-            buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "dominant");
+            buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "dominant", brightnessLiftPeak: cfg.BrightnessLiftPeak);
         var (_, meanSample, _) = RgbAmbientMath.ProcessFrame(
-            buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "mean");
+            buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "mean", brightnessLiftPeak: cfg.BrightnessLiftPeak);
         var topColors = RgbAmbientMath.AnalyzeFrameHistogram(buf, px, cfg.MinBrightness, 5);
         var g = sampler.Geometry;
         return JsonSerializer.Serialize(new
@@ -296,7 +297,7 @@ public sealed class RgbAmbientService
         {
             var (buf, px) = sampler.Grab();
             (ema, var rgb, double br) = RgbAmbientMath.ProcessFrame(
-                buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: cfg.ColorMode);
+                buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: cfg.ColorMode, brightnessLiftPeak: cfg.BrightnessLiftPeak);
             frames++;
             if (rgb.HasValue)
                 Console.WriteLine($"backend={sampler.BackendName} mode={cfg.ColorMode} frame={frames} br={br:F1} rgb=({rgb.Value.R},{rgb.Value.G},{rgb.Value.B})");
@@ -386,7 +387,7 @@ public sealed class RgbAmbientService
                 {
                     var (buf, px) = sampler.Grab();
                     (ema, var target, double br) = RgbAmbientMath.ProcessFrame(
-                        buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: cfg.ColorMode);
+                        buf, px, ema, cfg.EmaAlpha, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: cfg.ColorMode, brightnessLiftPeak: cfg.BrightnessLiftPeak);
                     if (RgbAmbientMath.ShouldAutoOff(cfg.AutoOff, br, cfg.OffBrightness, cfg.OffHoldS, t0, ref darkSinceS))
                     {
                         openRgb.Off();
@@ -416,9 +417,9 @@ public sealed class RgbAmbientService
                         {
                             var g = sampler.Geometry;
                             var (_, dominantSample, _) = RgbAmbientMath.ProcessFrame(
-                                buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "dominant");
+                                buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "dominant", brightnessLiftPeak: cfg.BrightnessLiftPeak);
                             var (_, meanSample, _) = RgbAmbientMath.ProcessFrame(
-                                buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "mean");
+                                buf, px, null, 1.0, cfg.MinBrightness, cfg.SaturationBoost, cfg.Gamma, cfg.MinValidRatio, cfg.SnapDelta, colorMode: "mean", brightnessLiftPeak: cfg.BrightnessLiftPeak);
                             var topColors = RgbAmbientMath.AnalyzeFrameHistogram(buf, px, cfg.MinBrightness, 5);
                             string json = JsonSerializer.Serialize(new
                             {

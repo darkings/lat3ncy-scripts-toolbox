@@ -21,9 +21,11 @@ min_brightness = 22
 min_valid_ratio = 0.12
 # 只有真正切场才瞬切；日常滑动走平滑。全程奶油感可改 999
 snap_delta = 80
-gamma = 1.0
-# 绕 Rec.709 亮度扩饱和；1.45 容易把色相拧偏，1.25 更跟屏幕
-saturation_boost = 1.25
+gamma = 0.80             # <1 校正 sRGB->LED 线性发光，压低杂散通道防红光发粉
+# dominant 模式已提纯主色，1.0~1.1 即可避免过饱和
+saturation_boost = 1.05
+# 等比拉升暗中画面最高通道亮度（0 关闭），亮而不发粉
+brightness_lift_peak = 210
 # <1 打开二次插值，让每帧往目标色爬；1.0 等于关掉
 # 0.35 过渡偏泥；0.50 跟手一些，中间色更少
 lerp_alpha = 0.50
